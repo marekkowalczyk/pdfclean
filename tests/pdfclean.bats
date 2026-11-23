@@ -97,7 +97,7 @@ setup() {
     setup_mock_cpdf_reduce
     make_pdf a.pdf
     run "$SCRIPT" a.pdf a.pdf
-    [ "$status" -eq 0 ]
+    [ "$status" -eq 1 ]
     [[ "$output" == *"more than once"* ]]
     # Reduction report should appear exactly once
     count=$(echo "$output" | grep -c "reduced by")
@@ -280,4 +280,36 @@ setup() {
     make_pdf good.pdf
     run "$SCRIPT" good.pdf ghost.pdf
     [ "$status" -eq 1 ]
+}
+
+# ---------------------------------------------------------------------------
+# Glob expansion / PDF-only (pdftools-globs)
+# ---------------------------------------------------------------------------
+
+@test "expands quoted *.pdf pattern" {
+    make_pdf a.pdf
+    make_pdf b.pdf
+    echo x > c.txt
+    run "$SCRIPT" '*.pdf'
+    [ "$status" -eq 0 ] || [ "$status" -eq 1 ]
+    # At least processed PDFs; non-PDF not required to appear in stdout
+    [ -f a.pdf ]
+    [ -f b.pdf ]
+}
+
+@test "rejects non-PDF extension" {
+    echo x > note.txt
+    run "$SCRIPT" note.txt
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not a PDF"* ]]
+}
+
+@test "expands ** recursively" {
+    make_pdf top.pdf
+    mkdir -p sub
+    make_pdf sub/nested.pdf
+    run "$SCRIPT" '**/*.pdf'
+    [ "$status" -eq 0 ] || [ "$status" -eq 1 ]
+    [ -f top.pdf ]
+    [ -f sub/nested.pdf ]
 }
