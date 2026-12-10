@@ -1,6 +1,6 @@
 # pdfclean
 
-PDF compression wrapper. Currently uses `cpdf -squeeze` as its backend.
+Batch PDF compression tool combining surgical image optimization (`pikepdf` + `Pillow`) with structural squeezing (`cpdf -squeeze`).
 
 ## Start/End
 
@@ -8,30 +8,39 @@ Every session begins with `/start` and ends with `/close`.
 
 ## What it does
 
-- Accepts one or more PDF files as arguments; `.` / `--all` / `-a` processes all `*.pdf` / `*.PDF` in the current directory
+- Accepts one or more PDF files or quoted glob patterns as arguments; `.` / `--all` / `-a` processes all `*.pdf` / `*.PDF` in the current directory
 - Errors if called with no arguments
-- Compresses each file in-place using `cpdf -squeeze`
+- Compresses each file in-place using `lib/pdfclean-optimize.py` (`pikepdf` + `Pillow`, optional `jpegtran`) chained with `cpdf -squeeze` (keeping whichever valid `%PDF-` output is smallest)
+- Supports `--quality` / `-Q` presets: `lossless`, `high` (200 DPI, Q=80), `medium` (default, 150 DPI, Q=70), `low` (120 DPI, Q=60)
+- Detects digitally signed PDFs (`/ByteRange` + `/Sig`) and skips them by default unless `--force` is passed
 - Only replaces the original if the compressed version is actually smaller
-- Reports per-file size reduction (bytes and percentage)
-- Warns and skips duplicate filenames
+- Silent on success by default per `CONVENTIONS.md` Rule of Silence; `-v` / `--verbose` reports per-file size reduction (bytes and percentage); `-n` / `--dry-run` previews without modifying; `-q` / `--quiet` suppresses all non-error stdout
+- Warns and skips duplicate filenames and non-PDF paths
 
 ## Structure
 
-Single bash script: `pdfclean`. Symlinked from `/usr/local/bin/pdfclean`.
+- `pdfclean` — bash 3.2-compatible CLI entrypoint, symlinked from `/usr/local/bin/pdfclean`
+- `lib/pdfclean-optimize.py` — surgical image + structural optimizer (`pikepdf` + `Pillow` in project-local `.venv`)
+- `lib/pdftools-globs.sh` — vendored shared glob/path expansion helper from `pdftools`
+- `tests/pdfclean.bats` — 33 bats CLI tests (mock backends)
+- `tests/test_optimize.py` — 7 Python unit tests using synthetic minimal PDFs
 
 ## Dependencies
 
-- `cpdf` (LGPL, must be installed separately — `brew install cpdf`)
+- Python 3 + `pikepdf` + `Pillow` (local `.venv` via `make deps`)
+- `cpdf` (optional, recommended — `brew install cpdf`)
+- `jpegtran` (optional, for lossless JPEG Huffman optimization — `brew install jpeg-turbo`)
 - `awk` (for percentage calculation)
 - `stat` (macOS `stat -f%z` with Linux `stat --format="%s"` fallback)
 
 ## Design decisions
 
-- Files are compressed to a `mktemp` file in the same directory as the source (same filesystem → atomic `mv`), swapped only if smaller. Temp file is cleaned up via `trap` on exit/interrupt.
-- Before the swap, file permissions and extended attributes (Finder tags, Spotlight comments) are copied from the original to the temp file.
-- No recursive directory walking by design. User controls which files are processed.
-- All errors and warnings go to stderr; exit code reflects any failures.
-- Output is minimal by Unix convention: only report files that were actually compressed. Silent on non-events. Errors prefixed with `pdfclean:`.
+- **No Ghostscript (`gs`):** Benchmarked and rejected — `gs -sDEVICE=pdfwrite` mangled Polish OCR diacritics, stripped `cpdf` `/CPDF` markers (breaking `pdfrem`), wiped interactive AcroForm fields, and exited 0 with a blank 2.5 KB file on a CMYK edge case.
+- **Surgical image editing:** `lib/pdfclean-optimize.py` modifies only `/Subtype /Image` XObjects, preserving content streams, OCR text, `pdfstamp`/`pdfrem` markers, fonts, bookmarks, and AcroForms byte-for-byte.
+- **Monotonic presets & no-bloat guards:** Never replaces an image stream unless strictly smaller; when an image is not downsampled or color-collapsed, compares lossy output against lossless `jpegtran` so `high` never degrades or bloats relative to `lossless`.
+- **Safe in-place swap:** Temp files are created via `mktemp` in the same directory as the source (same filesystem → atomic `mv`), validated for `%PDF-` header, and swapped only if smaller. Permissions (`chmod`) and extended attributes (`xattr`) are preserved. All temp files are cleaned up via `trap` on `INT TERM EXIT`.
+- No recursive directory walking by default (only via explicit `**` glob patterns).
+- All errors and warnings go to stderr, prefixed with `pdfclean:`; exit code reflects any failures.
 
 ## Suite
 
@@ -39,6 +48,6 @@ Single bash script: `pdfclean`. Symlinked from `/usr/local/bin/pdfclean`.
 
 ## Key documents
 
-- **dev/VISION.md** — where the project is headed, success criteria, open questions. Read before proposing new features.
+- **dev/VISION.md** — where the project is headed, success criteria, architecture decisions.
 - **dev/TODO.md** — milestones and tasks. Update as work is completed. All development is guided by this file.
 - **dev/AAR.md** — after action reviews, continuous improvement log.

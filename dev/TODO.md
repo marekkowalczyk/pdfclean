@@ -46,12 +46,13 @@ Status key: `[ ]` todo, `[x]` done, `[~]` in progress, `[-]` dropped
 
 ## M1: Multi-backend compression
 
-- [ ] Audit available tools on the system (gs, qpdf, mutool, cpdf)
-- [ ] Add Ghostscript compression path
-- [ ] Add qpdf optimization path
-- [ ] Run all available backends, keep smallest result
-- [ ] Make cpdf -squeeze optional (use if present, skip if not)
-- [ ] Benchmark: compare backends on a set of real PDFs
+- [x] Audit available tools and benchmark backends (`gs`, `qpdf`, `cpdf`, `pikepdf`+`Pillow`, `jpegtran`, Go `image/jpeg`/`imgcrush`) on a multi-archetype corpus
+- [-] Add Ghostscript compression path (rejected after benchmark: mangled Polish OCR diacritics, broke `pdfrem`, wiped AcroForms, exited 0 with corrupted blank PDF on CMYK)
+- [x] Add `pikepdf` (libqpdf) + `Pillow` surgical optimization path (`lib/pdfclean-optimize.py`)
+- [x] Chain optimizer with `cpdf -squeeze` and keep smallest valid `%PDF-` result
+- [x] Make `cpdf -squeeze` optional (use if present, skip if not) and gracefully fall back when `.venv` is absent
+- [x] Digital signature guard (`/ByteRange` + `/Sig` skipped unless `--force`)
+- [x] Release v2.0.0
 
 ## M2: PDF analysis
 
@@ -61,18 +62,19 @@ Status key: `[ ]` todo, `[x]` done, `[~]` in progress, `[-]` dropped
 
 ## M3: Image-aware optimization
 
-- [ ] Extract embedded images from PDF
-- [ ] Recompress images (lossy and lossless options)
-- [ ] Reinsert recompressed images
-- [ ] Add --lossy / --quality flags
+- [x] Extract/inspect embedded image XObjects with effective DPI from page CTM
+- [x] Recompress & downsample images (lossless `jpegtran` + lossy `high`/`medium`/`low` presets, false-RGB collapse, opaque `/SMask` stripping, real `/SMask` resize)
+- [x] Reinsert recompressed images surgically without re-distilling PDF content streams
+- [x] Add `--quality` / `-Q` (`lossless`, `high`, `medium`, `low`) flags
 
 ## M4: Polish
 
 - [ ] Summary stats at end of batch run (total saved, best/worst file)
 - [x] Quiet mode (--quiet / -q) — done in M0
-- [ ] Verbose mode (--verbose / -v) with per-backend results
-- [ ] Test on Linux (stat, gs flags, etc.)
+- [x] Verbose mode (--verbose / -v) + Rule of Silence alignment with `CONVENTIONS.md`
+- [x] Test on Linux (`stat`, `bats`, Python unit tests, real ScanSnap + public corpus)
 - [ ] Write man page or extended --help
+- [ ] Run additional edge-case experiments on extra real workflow PDFs ([MAN-1209](https://linear.app/mandarine/issue/MAN-1209/pdfclean-run-compression-and-edge-case-experiments-on-additional-real))
 
 ## Backlog (unscheduled)
 

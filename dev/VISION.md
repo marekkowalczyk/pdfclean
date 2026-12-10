@@ -69,26 +69,20 @@ The current script is bash. As the tool grows beyond shell orchestration, we nee
 - **Weakness**: distribution is painful — requires Python 3, pip, virtualenv. Users who just want to compress a PDF shouldn't need to manage a Python environment.
 - **Weakness**: slower startup time for a CLI tool invoked frequently.
 
-### Decision: hybrid Go + Python
+### Decision: Bash entrypoint + Python (`pikepdf` + `Pillow`) surgical optimizer + `cpdf -squeeze`
 
-Use both, each where it's strongest:
+Updated after empirical TRIZ analysis and cross-corpus benchmarking (Dec 2026):
 
-| Layer | Language | Why |
+| Layer | Language / Tool | Why |
 |---|---|---|
-| CLI, orchestration, backend runner | Go | single binary, fast startup, easy parallelism, consistent with other tools |
-| PDF object analysis, image extraction/recompression | Python (pikepdf) | best-in-class PDF internals, no equivalent in Go |
+| CLI, globs, atomic swaps, xattrs/perms, backend chaining | Bash (3.2 compatible) | Zero build step, matches `pdftools/install.sh` symlink model and vendored `lib/pdftools-globs.sh` |
+| Surgical image optimization & PDF object inspection | Python (`pikepdf` + `Pillow` in local `.venv`) | Modifies only `/Subtype /Image` XObjects — preserves OCR text, `pdfstamp`/`pdfrem` markers, fonts, bookmarks, and AcroForms byte-for-byte; reuses `pdfocr`'s `.venv` convention |
+| Structural deduplication & lossless JPEG Huffman | `cpdf -squeeze` + optional `jpegtran` | Complements `pikepdf` on font/object deduplication and strictly lossless JPEG optimization |
 
-**How it works in practice:**
+**Why Ghostscript (`gs`) and a Go rewrite were not chosen:**
 
-- `pdfclean` is a Go binary. It handles CLI parsing, runs backends (gs, qpdf, mutool) in parallel, compares results, reports to the user.
-- A Python helper script (e.g., `pdfclean-images`) handles the image-aware optimization pipeline: extract images, recompress, reinsert. Go calls it like any other backend.
-- Python is an **optional dependency**. The core tool (M0–M1) works with Go + system tools only. Image optimization (M3) requires Python + pikepdf. The Go binary detects what's available and uses what it can.
-
-**Distribution:**
-
-- `go install` gives you the core tool
-- `pip install pikepdf` unlocks the image optimization backend
-- Both are standard, well-understood install paths
+- **Ghostscript (`gs -sDEVICE=pdfwrite`)** failed four safety criteria in cross-corpus testing: it mangled Polish OCR diacritics (`Wójcik` → `W—jcik`), stripped `cpdf` `/CPDF` markers (permanently breaking `pdfrem`), wiped interactive AcroForm fields, and exited `0` with a corrupted blank 2.5 KB file on a CMYK PDF.
+- **Go rewrite / `imgcrush` (`image/jpeg`)**: Go's stdlib JPEG encoder lacks optimized Huffman tables (~4–5% larger and ~3× slower than `libjpeg-turbo`/Pillow), `pdftools/install.sh` has no build step, and Go still lacks a `libqpdf`-caliber PDF object library. Go remains a future option only if parallel batch orchestration (M4) becomes a real bottleneck.
 
 ## Open questions
 
