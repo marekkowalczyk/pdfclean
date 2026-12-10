@@ -7,30 +7,46 @@ SCRIPT="$BATS_TEST_DIRNAME/../pdfclean"
 # Helpers
 # ---------------------------------------------------------------------------
 
-# Create a minimal valid-enough PDF in the current directory
+# Create a minimal valid-enough PDF in the current directory (~74 bytes)
 make_pdf() {
     local name="${1:-test.pdf}"
     printf '%%PDF-1.4\n1 0 obj\n<</Type /Catalog>>\nendobj\ntrailer\n<</Root 1 0 R>>\n%%%%EOF\n' > "$name"
 }
 
+# Disable real Python optimizer by default in pure-cpdf mock tests
+disable_py_opt() {
+    export PDFCLEAN_PYTHON="none"
+}
+
 # Install a mock cpdf on PATH that copies input to output (no reduction)
 # Invoked as: cpdf -squeeze <input> -o <output>
 setup_mock_cpdf_noreduce() {
+    disable_py_opt
     cat > "$BATS_TEST_TMPDIR/cpdf" <<'EOF'
 #!/usr/bin/env bash
-# Mock: copies input to output unchanged (no size reduction)
 cp -- "$2" "$4"
 EOF
     chmod +x "$BATS_TEST_TMPDIR/cpdf"
     export PATH="$BATS_TEST_TMPDIR:$PATH"
 }
 
-# Install a mock cpdf that produces a smaller output
+# Install a mock cpdf that produces a smaller valid PDF header output (9 bytes)
 setup_mock_cpdf_reduce() {
+    disable_py_opt
     cat > "$BATS_TEST_TMPDIR/cpdf" <<'EOF'
 #!/usr/bin/env bash
-# Mock: writes a single byte (guaranteed smaller than any real PDF)
-printf 'x' > "$4"
+printf '%%PDF-1.4\n' > "$4"
+EOF
+    chmod +x "$BATS_TEST_TMPDIR/cpdf"
+    export PATH="$BATS_TEST_TMPDIR:$PATH"
+}
+
+# Install a mock cpdf that writes corrupt non-PDF output (smaller than input)
+setup_mock_cpdf_corrupt() {
+    disable_py_opt
+    cat > "$BATS_TEST_TMPDIR/cpdf" <<'EOF'
+#!/usr/bin/env bash
+printf 'BAD' > "$4"
 EOF
     chmod +x "$BATS_TEST_TMPDIR/cpdf"
     export PATH="$BATS_TEST_TMPDIR:$PATH"
@@ -38,6 +54,7 @@ EOF
 
 # Install a mock cpdf that always fails
 setup_mock_cpdf_fail() {
+    disable_py_opt
     cat > "$BATS_TEST_TMPDIR/cpdf" <<'EOF'
 #!/usr/bin/env bash
 exit 1
@@ -46,31 +63,94 @@ EOF
     export PATH="$BATS_TEST_TMPDIR:$PATH"
 }
 
+# Install a mock Python optimizer (via PDFCLEAN_PYTHON) that records args and
+# writes a smaller valid PDF (20 bytes) to the last argument.
+setup_mock_py_reduce() {
+    cat > "$BATS_TEST_TMPDIR/mock_py" <<'EOF'
+#!/usr/bin/env bash
+# First arg is OPT_SCRIPT; handle --version or normal invocation
+shift
+for a in "$@"; do
+    if [ "$a" = "--version" ]; then
+        echo "pikepdf 10.0 / Pillow 13.0"
+        exit 0
+    fi
+done
+echo "$@" >> "$MOCK_PY_LOG"
+# Last argument is output path
+out="${@: -1}"
+printf '%%PDF-1.5\n%%optimized\n' > "$out"
+EOF
+    chmod +x "$BATS_TEST_TMPDIR/mock_py"
+    export PDFCLEAN_PYTHON="$BATS_TEST_TMPDIR/mock_py"
+    export MOCK_PY_LOG="$BATS_TEST_TMPDIR/mock_py.log"
+}
+
+# Install a mock Python optimizer that reports a digitally signed PDF (exit 2)
+setup_mock_py_signed() {
+    cat > "$BATS_TEST_TMPDIR/mock_py_signed" <<'EOF'
+#!/usr/bin/env bash
+shift
+force=0
+for a in "$@"; do
+    [ "$a" = "--force" ] && force=1
+done
+if [ "$force" -eq 0 ]; then
+    exit 2
+fi
+out="${@: -1}"
+printf '%%PDF-1.5\n%%forced\n' > "$out"
+EOF
+    chmod +x "$BATS_TEST_TMPDIR/mock_py_signed"
+    export PDFCLEAN_PYTHON="$BATS_TEST_TMPDIR/mock_py_signed"
+}
+
 setup() {
-    # Each test gets its own temp working directory
     WORK="$BATS_TEST_TMPDIR/work"
     mkdir -p "$WORK"
     cd "$WORK"
 }
 
 # ---------------------------------------------------------------------------
-# --help / --version
+# --help / --version / unknown options / --quality validation
 # ---------------------------------------------------------------------------
 
 @test "--help exits 0 and prints usage" {
     run "$SCRIPT" --help
     [ "$status" -eq 0 ]
     [[ "$output" == *"Usage:"* ]]
+    [[ "$output" == *"--quality"* ]]
 }
 
 @test "--version exits 0 and prints version" {
+    setup_mock_py_reduce
     run "$SCRIPT" --version
     [ "$status" -eq 0 ]
-    [[ "$output" == *"pdfclean"* ]]
+    [[ "$output" == *"pdfclean "* ]]
+    [[ "$output" == *"pikepdf"* ]]
+}
+
+@test "unknown option exits 1 with error" {
+    run "$SCRIPT" --bogus-flag a.pdf
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"unknown option"* ]]
+}
+
+@test "invalid --quality value exits 1" {
+    make_pdf a.pdf
+    run "$SCRIPT" --quality ultra a.pdf
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"invalid quality"* ]]
+}
+
+@test "--quality without argument exits 1" {
+    run "$SCRIPT" --quality
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"requires an argument"* ]]
 }
 
 # ---------------------------------------------------------------------------
-# No-argument error
+# No-argument error & missing file
 # ---------------------------------------------------------------------------
 
 @test "no args exits 1 and prints error to stderr" {
@@ -79,12 +159,9 @@ setup() {
     [[ "$output" == *"pdfclean:"* ]]
 }
 
-# ---------------------------------------------------------------------------
-# Missing file
-# ---------------------------------------------------------------------------
-
 @test "missing file exits 1 with warning on stderr" {
-    run "$SCRIPT" ghost.pdf
+    setup_mock_cpdf_noreduce
+    run "$SCRIPT" -Q lossless ghost.pdf
     [ "$status" -eq 1 ]
     [[ "$output" == *"not found"* ]]
 }
@@ -96,10 +173,9 @@ setup() {
 @test "duplicate filename warned and processed once" {
     setup_mock_cpdf_reduce
     make_pdf a.pdf
-    run "$SCRIPT" a.pdf a.pdf
+    run "$SCRIPT" -v -Q lossless a.pdf a.pdf
     [ "$status" -eq 1 ]
     [[ "$output" == *"more than once"* ]]
-    # Reduction report should appear exactly once
     count=$(echo "$output" | grep -c "reduced by")
     [ "$count" -eq 1 ]
 }
@@ -112,7 +188,7 @@ setup() {
     setup_mock_cpdf_reduce
     make_pdf one.pdf
     make_pdf two.pdf
-    run "$SCRIPT" .
+    run "$SCRIPT" -v -Q lossless .
     [ "$status" -eq 0 ]
     [[ "$output" == *"one.pdf"* ]]
     [[ "$output" == *"two.pdf"* ]]
@@ -121,7 +197,7 @@ setup() {
 @test "--all is equivalent to ." {
     setup_mock_cpdf_reduce
     make_pdf one.pdf
-    run "$SCRIPT" --all
+    run "$SCRIPT" -v -Q lossless --all
     [ "$status" -eq 0 ]
     [[ "$output" == *"one.pdf"* ]]
 }
@@ -129,7 +205,7 @@ setup() {
 @test "-a is equivalent to ." {
     setup_mock_cpdf_reduce
     make_pdf one.pdf
-    run "$SCRIPT" -a
+    run "$SCRIPT" -v -Q lossless -a
     [ "$status" -eq 0 ]
     [[ "$output" == *"one.pdf"* ]]
 }
@@ -137,7 +213,7 @@ setup() {
 @test ". picks up *.PDF files" {
     setup_mock_cpdf_reduce
     make_pdf UPPER.PDF
-    run "$SCRIPT" .
+    run "$SCRIPT" -v -Q lossless .
     [ "$status" -eq 0 ]
     [[ "$output" == *"UPPER.PDF"* ]]
 }
@@ -162,21 +238,47 @@ setup() {
 @test "-- allows filename starting with -" {
     setup_mock_cpdf_reduce
     make_pdf "-odd.pdf"
-    run "$SCRIPT" -- -odd.pdf
+    run "$SCRIPT" -v -Q lossless -- -odd.pdf
     [ "$status" -eq 0 ]
     [[ "$output" == *"-odd.pdf"* ]]
 }
 
 # ---------------------------------------------------------------------------
-# --dry-run / -n
+# Rule of Silence / --verbose / --quiet / --dry-run
 # ---------------------------------------------------------------------------
 
-@test "--dry-run does not modify file" {
+@test "default mode is silent on success (Rule of Silence)" {
+    setup_mock_cpdf_reduce
+    make_pdf a.pdf
+    run "$SCRIPT" -Q lossless a.pdf
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ "$(wc -c < a.pdf | tr -d ' ')" -eq 9 ]
+}
+
+@test "--verbose reports reduction on stdout" {
+    setup_mock_cpdf_reduce
+    make_pdf a.pdf
+    run "$SCRIPT" --verbose -Q lossless a.pdf
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"reduced by"* ]]
+}
+
+@test "--quiet overrides --verbose" {
+    setup_mock_cpdf_reduce
+    make_pdf a.pdf
+    run "$SCRIPT" -v -q -Q lossless a.pdf
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "--dry-run does not modify file and reports preview by default" {
     setup_mock_cpdf_reduce
     make_pdf a.pdf
     original=$(cat a.pdf)
-    run "$SCRIPT" --dry-run a.pdf
+    run "$SCRIPT" --dry-run -Q lossless a.pdf
     [ "$status" -eq 0 ]
+    [[ "$output" == *"would reduce"* ]]
     [ "$(cat a.pdf)" = "$original" ]
 }
 
@@ -184,101 +286,112 @@ setup() {
     setup_mock_cpdf_reduce
     make_pdf a.pdf
     original=$(cat a.pdf)
-    run "$SCRIPT" -n a.pdf
+    run "$SCRIPT" -n -Q lossless a.pdf
     [ "$status" -eq 0 ]
+    [[ "$output" == *"would reduce"* ]]
     [ "$(cat a.pdf)" = "$original" ]
 }
 
-@test "--dry-run reports reduction when mock reduces" {
+@test "--quiet suppresses --dry-run output" {
     setup_mock_cpdf_reduce
     make_pdf a.pdf
-    run "$SCRIPT" --dry-run a.pdf
+    run "$SCRIPT" -n -q -Q lossless a.pdf
     [ "$status" -eq 0 ]
-    [[ "$output" == *"would reduce"* ]]
+    [ -z "$output" ]
 }
 
-@test "--dry-run is silent when mock does not reduce" {
+@test "--dry-run is silent when backend does not reduce" {
     setup_mock_cpdf_noreduce
     make_pdf a.pdf
-    run "$SCRIPT" --dry-run a.pdf
+    run "$SCRIPT" --dry-run -Q lossless a.pdf
     [ "$status" -eq 0 ]
     [ -z "$output" ]
 }
 
 # ---------------------------------------------------------------------------
-# Compression outcomes
+# Compression outcomes, corruption guard, and multi-stage backend selection
 # ---------------------------------------------------------------------------
-
-@test "file is replaced when mock produces smaller output" {
-    setup_mock_cpdf_reduce
-    make_pdf a.pdf
-    run "$SCRIPT" a.pdf
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"reduced by"* ]]
-    # File should now be 1 byte (what mock wrote)
-    [ "$(wc -c < a.pdf | tr -d ' ')" -eq 1 ]
-}
 
 @test "file is kept when mock produces no reduction" {
     setup_mock_cpdf_noreduce
     make_pdf a.pdf
     original=$(cat a.pdf)
-    run "$SCRIPT" a.pdf
+    run "$SCRIPT" -v -Q lossless a.pdf
     [ "$status" -eq 0 ]
     [ -z "$output" ]
     [ "$(cat a.pdf)" = "$original" ]
 }
 
-@test "cpdf -squeeze failure exits 1 with error message" {
-    setup_mock_cpdf_fail
+@test "corrupt non-PDF output is rejected and original is preserved" {
+    setup_mock_cpdf_corrupt
     make_pdf a.pdf
-    run "$SCRIPT" a.pdf
+    original=$(cat a.pdf)
+    run "$SCRIPT" -Q lossless a.pdf
     [ "$status" -eq 1 ]
-    [[ "$output" == *"pdfclean:"* ]]
+    [ "$(cat a.pdf)" = "$original" ]
 }
 
-@test "no orphaned temp files after cpdf -squeeze failure" {
+@test "cpdf failure exits 1 with error message and no orphaned temp files" {
     setup_mock_cpdf_fail
     make_pdf a.pdf
-    run "$SCRIPT" a.pdf
-    # No .pdfclean.* temp files should remain
+    run "$SCRIPT" -Q lossless a.pdf
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"pdfclean:"* ]]
     leftover=$(ls .pdfclean.* 2>/dev/null | wc -l | tr -d ' ')
     [ "$leftover" -eq 0 ]
 }
 
-# ---------------------------------------------------------------------------
-# --quiet / -q
-# ---------------------------------------------------------------------------
-
-@test "--quiet produces no stdout on success" {
-    setup_mock_cpdf_noreduce
+@test "optimizer receives --quality preset (default medium and explicit levels)" {
+    setup_mock_py_reduce
     make_pdf a.pdf
-    run "$SCRIPT" --quiet a.pdf
+    make_pdf b.pdf
+    run "$SCRIPT" -v a.pdf
     [ "$status" -eq 0 ]
-    [ -z "$output" ]
+    [[ "$(cat "$MOCK_PY_LOG")" == *"--quality medium"* ]]
+
+    run "$SCRIPT" -v --quality=high b.pdf
+    [ "$status" -eq 0 ]
+    [[ "$(cat "$MOCK_PY_LOG")" == *"--quality high"* ]]
 }
 
-@test "-q is alias for --quiet" {
-    setup_mock_cpdf_noreduce
-    make_pdf a.pdf
-    run "$SCRIPT" -q a.pdf
-    [ "$status" -eq 0 ]
-    [ -z "$output" ]
-}
+@test "digitally signed PDF is skipped by default and processed with --force" {
+    setup_mock_py_signed
+    make_pdf signed.pdf
+    original=$(cat signed.pdf)
 
-@test "--quiet still exits 1 on missing file" {
-    run "$SCRIPT" -q ghost.pdf
+    run "$SCRIPT" signed.pdf
     [ "$status" -eq 1 ]
+    [[ "$output" == *"digitally signed"* ]]
+    [ "$(cat signed.pdf)" = "$original" ]
+
+    run "$SCRIPT" -v --force signed.pdf
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"reduced by"* ]]
+    [ "$(cat signed.pdf)" != "$original" ]
 }
 
-# ---------------------------------------------------------------------------
-# Exit code: partial failure
-# ---------------------------------------------------------------------------
+@test "fallback warning printed when pikepdf missing and lossy preset requested" {
+    setup_mock_cpdf_reduce
+    make_pdf a.pdf
+    run "$SCRIPT" -Q medium a.pdf
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"falling back to lossless cpdf -squeeze"* ]]
+}
+
+@test "multi-stage keeps smaller of optimizer vs optimizer+cpdf" {
+    # Mock optimizer writes 20 bytes; mock cpdf writes 9 bytes -> cpdf wins
+    setup_mock_cpdf_reduce
+    setup_mock_py_reduce
+    make_pdf a.pdf
+    run "$SCRIPT" -v a.pdf
+    [ "$status" -eq 0 ]
+    [ "$(wc -c < a.pdf | tr -d ' ')" -eq 9 ]
+}
 
 @test "exit 1 when some files fail and some succeed" {
     setup_mock_cpdf_noreduce
     make_pdf good.pdf
-    run "$SCRIPT" good.pdf ghost.pdf
+    run "$SCRIPT" -Q lossless good.pdf ghost.pdf
     [ "$status" -eq 1 ]
 }
 
@@ -287,29 +400,31 @@ setup() {
 # ---------------------------------------------------------------------------
 
 @test "expands quoted *.pdf pattern" {
+    setup_mock_cpdf_noreduce
     make_pdf a.pdf
     make_pdf b.pdf
     echo x > c.txt
-    run "$SCRIPT" '*.pdf'
-    [ "$status" -eq 0 ] || [ "$status" -eq 1 ]
-    # At least processed PDFs; non-PDF not required to appear in stdout
+    run "$SCRIPT" -Q lossless '*.pdf'
+    [ "$status" -eq 0 ]
     [ -f a.pdf ]
     [ -f b.pdf ]
 }
 
 @test "rejects non-PDF extension" {
+    setup_mock_cpdf_noreduce
     echo x > note.txt
-    run "$SCRIPT" note.txt
+    run "$SCRIPT" -Q lossless note.txt
     [ "$status" -eq 1 ]
     [[ "$output" == *"not a PDF"* ]]
 }
 
 @test "expands ** recursively" {
+    setup_mock_cpdf_noreduce
     make_pdf top.pdf
     mkdir -p sub
     make_pdf sub/nested.pdf
-    run "$SCRIPT" '**/*.pdf'
-    [ "$status" -eq 0 ] || [ "$status" -eq 1 ]
+    run "$SCRIPT" -Q lossless '**/*.pdf'
+    [ "$status" -eq 0 ]
     [ -f top.pdf ]
     [ -f sub/nested.pdf ]
 }
