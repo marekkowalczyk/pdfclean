@@ -2,18 +2,27 @@
 
 ## Completed last session
 
-- Ran TRIZ analysis and cross-corpus benchmark (`gs`, `qpdf`, `cpdf`, `pikepdf`+`Pillow`, `jpegtran`, Go `image/jpeg`/`imgcrush`) against a real ScanSnap PDF (with PDF Expert Medium baseline) + 6 public PDF archetypes
-- Disqualified Ghostscript after observing 4 safety failures (Polish OCR diacritics corrupted, `pdfrem` `/CPDF` markers stripped, AcroForms wiped, silent exit-0 corruption on CMYK)
-- Implemented `pdfclean` v2.0.0: surgical `lib/pdfclean-optimize.py` (`pikepdf` + `Pillow` + optional `jpegtran`) chained with `cpdf -squeeze`, `--quality lossless|high|medium|low` (default `medium`: 150 DPI Q=70), `--force` + active digital signature guard, Rule of Silence (`-v`/`--verbose`), `%PDF-` output validation, and `Makefile` `.venv` setup
-- Verified on the ScanSnap PDF (`2.14 MB` → `1.41 MB`, −34.2% vs PDF Expert's −19.8%, 0 OCR diff, `pdfrem` intact) and expanded test suite to 33 `bats` tests + 7 Python unit tests
+- [x] ~~Shipped `pdfclean v2.0.0`: surgical `lib/pdfclean-optimize.py` (`pikepdf` + `Pillow` + optional `jpegtran`) chained with `cpdf -squeeze`, `--quality`, `-v`/`--verbose`, `--force` + active digital-signature guard, `-V` alias, and synced `lib/pdftools-globs.sh`~~
+- [x] ~~Hardened image filter guards (`/Lab`, 16-bit, `/Decode`, `/Matte`, `APP14`, owner encryption, `/SMask` budget) with unit tests~~
+- [x] ~~Tagged `v2.0.0`, pinned in `pdftools` `VERSIONS`, and verified `.venv` (`pikepdf` + `Pillow`), `cpdf`, and `jpegtran` on macOS via `pdftools doctor`~~
 
-## Carried over
+## Immediate
 
-- Run `make deps` on macOS once disk space is cleared so `.venv` (`pikepdf` + `Pillow`, ~60 MB) is installed locally; optionally `brew install jpeg-turbo` for lossless `jpegtran`
-- Run follow-up workflow-PDF edge-case experiments ([MAN-1209](https://linear.app/mandarine/issue/MAN-1209/pdfclean-run-compression-and-edge-case-experiments-on-additional-real)) on additional real documents (color ScanSnap scans, macOS Quartz Print-to-PDF, `mdtopdf`, `pdfbates`/`pdfsecret`, e-Doręczenia/ePUAP PDFs)
-- Consider M2 (`--analyze` / `--info`) built on `lib/pdfclean-optimize.py`'s existing placement/image walker
-- Tag and publish v2.0.0 + update `pdftools` `VERSIONS` pin when ready
+- Decide whether to make `marekkowalczyk/pdfclean` public on GitHub (`gh repo edit marekkowalczyk/pdfclean --visibility public`) — currently private.
 
-## Start-of-session checklist
+## Follow-ups
 
-Run `make test` (`bats tests/pdfclean.bats` + Python unit tests) first before making changes.
+- Run follow-up workflow-PDF edge-case experiments ([MAN-1209](https://linear.app/mandarine/issue/MAN-1209/pdfclean-run-compression-and-edge-case-experiments-on-additional-real)) on additional real documents (color ScanSnap scans, macOS Quartz Print-to-PDF, `mdtopdf`, `pdfbates`/`pdfsecret`, e-Doręczenia/ePUAP PDFs).
+- Consider M2 (`--analyze` / `--info`) built on `lib/pdfclean-optimize.py`'s existing placement/image walker.
+
+## Current state
+
+- Release: `v2.0.0` (pinned in `pdftools v1.1.3`).
+- `make test`: 35/35 bats tests + 11/11 Python unit tests pass.
+
+## Process notes
+
+- Run `make test` at session start before making changes.
+- When adding PDF image-processing paths, cover `/Lab`, 16-bit, `/Decode`, `/Matte`, `/SMask`, `APP14`, owner encryption, and digital-signature invariants as unit tests upfront.
+- Do not hardcode test counts in `CLAUDE.md`; run `make test` for current figures.
+- When removing or changing flags/features, update `CLAUDE.md` and `README.md` in the same commit.
