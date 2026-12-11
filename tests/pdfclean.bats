@@ -366,13 +366,13 @@ setup() {
     [[ "$(cat "$MOCK_PY_LOG")" == *"--quality high"* ]]
 }
 
-@test "digitally signed PDF is skipped by default and processed with --force" {
+@test "digitally signed PDF is skipped with exit 0 by default and processed with --force" {
     setup_mock_py_signed
     make_pdf signed.pdf
     original=$(cat signed.pdf)
 
     run "$SCRIPT" signed.pdf
-    [ "$status" -eq 1 ]
+    [ "$status" -eq 0 ]
     [[ "$output" == *"digitally signed"* ]]
     [ "$(cat signed.pdf)" = "$original" ]
 
@@ -382,19 +382,29 @@ setup() {
     [ "$(cat signed.pdf)" != "$original" ]
 }
 
-@test "cpdf-only fallback skips digitally signed PDF unless --force" {
+@test "cpdf-only fallback skips digitally signed PDF with exit 0 unless --force" {
     setup_mock_cpdf_reduce
     printf '%%PDF-1.4\n1 0 obj\n<</Type /Sig /ByteRange [0 10 20 30]>>\nendobj\n%%%%EOF\n' > signed.pdf
     original=$(cat signed.pdf)
 
     run "$SCRIPT" -Q lossless signed.pdf
-    [ "$status" -eq 1 ]
+    [ "$status" -eq 0 ]
     [[ "$output" == *"digitally signed"* ]]
     [ "$(cat signed.pdf)" = "$original" ]
 
     run "$SCRIPT" -v --force -Q lossless signed.pdf
     [ "$status" -eq 0 ]
     [ "$(cat signed.pdf)" != "$original" ]
+}
+
+@test "signed PDF skip alongside real failure still exits 1" {
+    setup_mock_cpdf_reduce
+    printf '%%PDF-1.4\n1 0 obj\n<</Type /Sig /ByteRange [0 10 20 30]>>\nendobj\n%%%%EOF\n' > signed.pdf
+
+    run "$SCRIPT" -Q lossless signed.pdf ghost.pdf
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"digitally signed"* ]]
+    [[ "$output" == *"not found"* ]]
 }
 
 @test "fallback warning printed when pikepdf missing and lossy preset requested" {

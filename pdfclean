@@ -262,7 +262,6 @@ for file in "${files[@]}"; do
 
         if [ "$opt_rc" -eq 3 ]; then
             echo "pdfclean: '$file' is digitally signed, skipping (use --force to override)" >&2
-            exit_code=1
             rm -f "$tmp_opt"
             tmp_opt=""
             continue
@@ -282,7 +281,6 @@ for file in "${files[@]}"; do
     elif [ "$force" -eq 0 ] && LC_ALL=C grep -a -q '/ByteRange' "$file"; then
         # ISO 32000-1 requires /ByteRange to be uncompressed in signed PDFs.
         echo "pdfclean: '$file' is digitally signed, skipping (use --force to override)" >&2
-        exit_code=1
         continue
     fi
 

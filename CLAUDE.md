@@ -12,7 +12,7 @@ Every session begins with `/start` and ends with `/close`.
 - Errors if called with no arguments
 - Compresses each file in-place using `lib/pdfclean-optimize.py` (`pikepdf` + `Pillow`, optional `jpegtran`) chained with `cpdf -squeeze` (keeping whichever valid `%PDF-` output is smallest)
 - Supports `--quality` / `-Q` presets: `lossless`, `high` (200 DPI, Q=80), `medium` (default, 150 DPI, Q=70), `low` (120 DPI, Q=60)
-- Detects digitally signed PDFs (`/ByteRange` + `/Sig`) and skips them by default unless `--force` is passed
+- Detects digitally signed PDFs (`/ByteRange` + `/Sig`) and skips them by default (warning on stderr, exit 0) unless `--force` is passed
 - Only replaces the original if the compressed version is actually smaller
 - Silent on success by default per `CONVENTIONS.md` Rule of Silence; `-v` / `--verbose` reports per-file size reduction (bytes and percentage); `-n` / `--dry-run` previews without modifying; `-q` / `--quiet` suppresses all non-error stdout
 - Warns and skips duplicate filenames and non-PDF paths

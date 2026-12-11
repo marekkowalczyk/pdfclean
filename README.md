@@ -2,7 +2,7 @@
 
 Batch PDF compression tool. Compresses PDF files in-place using surgical image optimization (`pikepdf` + `Pillow`) and structural squeezing (`cpdf -squeeze`), keeping the original if no size reduction is achieved.
 
-Preserves OCR text layers, fonts, `pdfstamp`/`pdfrem` markers, bookmarks, and interactive AcroForms byte-for-byte. Digitally signed PDFs (`/ByteRange` + `/Sig`) are detected and skipped by default unless `--force` is passed.
+Preserves OCR text layers, fonts, `pdfstamp`/`pdfrem` markers, bookmarks, and interactive AcroForms byte-for-byte. Digitally signed PDFs (`/ByteRange` + `/Sig`) are detected and skipped by default (warning on stderr, exit 0) unless `--force` is passed.
 
 ## Usage
 
