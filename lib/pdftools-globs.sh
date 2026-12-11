@@ -12,7 +12,7 @@
 
 pdftools_is_glob() {
     case "$1" in
-        *\**|*\?*|*[*) return 0 ;;
+        *\**|*\?*|*\[*) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -33,11 +33,11 @@ pdftools_globstar_expand() {
     case "$pattern" in
         \*\*/*)
             root="."
-            namepat="${pattern#**/}"
+            namepat="${pattern#\*\*/}"
             ;;
         */\*\*/*)
             root="${pattern%%/\*\*/*}"
-            namepat="${pattern#*/**/}"
+            namepat="${pattern#*/\*\*/}"
             ;;
         */\*\*)
             root="${pattern%/\*\*}"
@@ -53,8 +53,14 @@ pdftools_globstar_expand() {
     esac
 
     [ -d "$root" ] || return 0
-    # shellcheck disable=SC2016
-    find "$root" -type f -name "$namepat" | sed 's|^\./||'
+    case "$namepat" in
+        */*)
+            find "$root" -type f \( -path "$root/$namepat" -o -path "$root/*/$namepat" \) | sed 's|^\./||' | LC_ALL=C sort
+            ;;
+        *)
+            find "$root" -type f -name "$namepat" | sed 's|^\./||' | LC_ALL=C sort
+            ;;
+    esac
 }
 
 # Expand a single glob pattern; print matches one per line.
@@ -68,7 +74,8 @@ pdftools_glob_expand() {
     esac
     (
         shopt -s nullglob
-        # Intentional unquoted expansion so the pattern globs.
+        IFS=""
+        # Intentional unquoted expansion so the pattern globs without word splitting.
         # shellcheck disable=SC2086
         set -- $pattern
         if [ "$#" -eq 0 ]; then
@@ -156,7 +163,7 @@ pdftools_expand_args() {
     __i=0
     while [ "$__i" -lt "$__len" ]; do
         arg="$(pdftools_array_get "$array_name" "$__i")"
-        if pdftools_is_glob "$arg"; then
+        if [ ! -f "$arg" ] && pdftools_is_glob "$arg"; then
             matches="$(pdftools_glob_expand "$arg")"
             if [ -z "$matches" ]; then
                 echo "${TOOL_NAME}: pattern '$arg' matched no files, skipping" >&2
