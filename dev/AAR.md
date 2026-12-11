@@ -2,6 +2,26 @@
 
 Continuous improvement log. Each session ends with a brief review: what went well, what didn't, what to change. This is the POOGI (Process Of Ongoing Improvement) record for this project.
 
+## 2026-12-11 — Surgical image optimizer (v2.0.0), code-review hardening, suite glob sync
+
+*(Note: this session crossed context compaction; benchmark and early review details are reconstructed from git history and session summary.)*
+
+**What went well:**
+- Empirical multi-backend benchmark on a real ScanSnap PDF + 6 public archetypes disqualified Ghostscript before writing production code, catching 4 silent safety failures (Polish OCR diacritics mangled, `/CPDF` markers stripped breaking `pdfrem`, AcroForm wipe, CMYK blank-PDF exit-0).
+- Surgical `lib/pdfclean-optimize.py` (`pikepdf` + `Pillow` + optional `jpegtran`) chained with `cpdf -squeeze` beat PDF Expert Medium on the ScanSnap benchmark (`-34.2%` vs `-19.8%`, `0` OCR diff, `pdfrem` intact).
+- Dedicated unit tests for every review finding (`bdf27d7`, `c51c67b`) locked down tricky PDF edge cases before tagging `v2.0.0`.
+
+**What didn't go well:**
+- Initial optimizer PR missed several PDF image-filter invariants (`/Lab`, 16-bit images, custom `/Decode`, `/Matte`, `jpegtran` stripping `APP14`, owner-encrypted PDFs, `/SMask` budget) — caught only in follow-up review passes rather than designed upfront.
+- **Recurring (2nd occurrence; prior: 2026-06-30):** `CLAUDE.md` drifted from code — still listed `33` bats tests and `7` Python tests after hardening commits expanded the suite to `35` bats and `11` Python tests.
+- Cloud agent GitHub token lacked repo-admin scope to flip `marekkowalczyk/pdfclean` visibility to public; left private for manual `gh repo edit` on macOS.
+
+**What we'll do differently:**
+- Do not hardcode test counts in `CLAUDE.md`; reference `make test` instead — **promoted** to `CLAUDE.md` (fixed in this close).
+- When adding PDF image-processing paths, write unit tests upfront covering `/Lab`, 16-bit, `/Decode`, `/Matte`, `/SMask`, `APP14`, owner encryption, and digital-signature guards — **promoted** to `NEXT-SESSION.md` Process notes.
+
+---
+
 ## 2026-07-07b — --version backend info, stale test fixes, pre-commit hooks, release, CONVENTIONS.md
 
 **What went well:**

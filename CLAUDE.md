@@ -22,8 +22,8 @@ Every session begins with `/start` and ends with `/close`.
 - `pdfclean` — bash 3.2-compatible CLI entrypoint, symlinked from `/usr/local/bin/pdfclean`
 - `lib/pdfclean-optimize.py` — surgical image + structural optimizer (`pikepdf` + `Pillow` in project-local `.venv`)
 - `lib/pdftools-globs.sh` — vendored shared glob/path expansion helper from `pdftools`
-- `tests/pdfclean.bats` — 33 bats CLI tests (mock backends)
-- `tests/test_optimize.py` — 7 Python unit tests using synthetic minimal PDFs
+- `tests/pdfclean.bats` — bats CLI test suite (mock backends; run `make test` for current count)
+- `tests/test_optimize.py` — Python unit tests using synthetic minimal PDFs (run `make test` for current count)
 
 ## Dependencies
 
