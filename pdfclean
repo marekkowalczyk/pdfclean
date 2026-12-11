@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 
-VERSION="1.2.1"
+VERSION="2.0.0"
 TOOL_NAME="pdfclean"
-# Resolve /usr/local/bin symlink so vendored lib/ is found in the tool repo.
+# Resolve /usr/local/bin symlink so vendored lib/ and .venv/ are found in the tool repo.
 SCRIPT_DIR="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
+OPT_SCRIPT="$SCRIPT_DIR/lib/pdfclean-optimize.py"
 # shellcheck source=lib/pdftools-globs.sh
 source "$SCRIPT_DIR/lib/pdftools-globs.sh"
 
@@ -11,60 +12,167 @@ usage() {
     cat <<EOF
 Usage: pdfclean [OPTIONS] [-- ] [FILE_OR_PATTERN... | . | --all]
 
-Compress PDF files in-place using cpdf -squeeze.
+Compress PDF files in-place using surgical image optimization (pikepdf + Pillow)
+and structural squeezing (cpdf -squeeze). Preserves OCR text layers, fonts,
+pdfstamp/pdfrem markers, bookmarks, and interactive forms.
 
 Options:
-  --all, -a        Process all *.pdf / *.PDF files in the current directory
-  --dry-run, -n    Report what would be compressed without modifying files
-  --quiet, -q      Suppress all non-error output
-  --version        Print version and exit
-  --help, -h       Print this help and exit
-  --               End of options; remaining args treated as filenames
+  -Q, --quality LEVEL  Compression preset: lossless, high, medium, low (default: medium)
+                         lossless  structural + lossless JPEG Huffman (no pixel change)
+                         high      max 200 DPI, JPEG Q=80
+                         medium    max 150 DPI, JPEG Q=70 (default)
+                         low       max 120 DPI, JPEG Q=60
+  -a, --all            Process all *.pdf / *.PDF files in the current directory
+  -n, --dry-run        Report what would be compressed without modifying files
+  -v, --verbose        Report each file as it is reduced (default: silent on success)
+  -q, --quiet          Suppress all non-error output (overrides --verbose and --dry-run)
+      --force          Process digitally signed PDFs instead of skipping them
+      --version        Print version and backend versions, then exit
+  -h, --help           Print this help and exit
+  --                   End of options; remaining args treated as filenames
 
 Passing . is equivalent to --all.
 
 Examples:
-  pdfclean .              # compress all *.pdf / *.PDF in current dir
-  pdfclean -a             # same
-  pdfclean a.pdf b.pdf    # compress specific files
-  pdfclean -n .           # preview without changing files
-  pdfclean -- -odd.pdf    # process a file whose name starts with -
+  pdfclean .                     # compress all *.pdf / *.PDF in current dir (medium)
+  pdfclean -v -Q high a.pdf      # high quality preset with per-file reporting
+  pdfclean -Q lossless .         # strictly lossless structural + Huffman optimization
+  pdfclean -n .                  # preview without changing files
+  pdfclean -- -odd.pdf           # process a file whose name starts with -
 EOF
 }
 
-
-dry_run=0
-quiet=0
-exit_code=0
-end_of_opts=0
-
-# Parse flags
-args=()
-all=0
-for arg in "$@"; do
-    if [ "$end_of_opts" -eq 1 ]; then
-        args+=("$arg")
-        continue
+resolve_python() {
+    if [ "${PDFCLEAN_PYTHON:-}" = "none" ]; then
+        return 1
     fi
-    case "$arg" in
-        --help|-h)       usage; exit 0 ;;
+    if [ -n "${PDFCLEAN_PYTHON:-}" ]; then
+        if [ -x "$PDFCLEAN_PYTHON" ] || command -v "$PDFCLEAN_PYTHON" >/dev/null 2>&1; then
+            echo "$PDFCLEAN_PYTHON"
+            return 0
+        fi
+        return 1
+    fi
+    if [ -x "$SCRIPT_DIR/.venv/bin/python" ]; then
+        if "$SCRIPT_DIR/.venv/bin/python" -c "import pikepdf, PIL" >/dev/null 2>&1; then
+            echo "$SCRIPT_DIR/.venv/bin/python"
+            return 0
+        fi
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        if python3 -c "import pikepdf, PIL" >/dev/null 2>&1; then
+            command -v python3
+            return 0
+        fi
+    fi
+    return 1
+}
+
+file_size() {
+    stat -f%z "$1" 2>/dev/null || stat --format="%s" "$1"
+}
+
+is_valid_pdf() {
+    local path="$1"
+    [ -s "$path" ] || return 1
+    local header
+    header="$(LC_ALL=C dd if="$path" bs=5 count=1 2>/dev/null)"
+    [ "$header" = "%PDF-" ]
+}
+
+quality="medium"
+dry_run=0
+verbose=0
+quiet=0
+force=0
+exit_code=0
+all=0
+args=()
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
         --version)
             echo "pdfclean $VERSION"
+            py_bin="$(resolve_python || true)"
+            if [ -n "$py_bin" ] && [ -f "$OPT_SCRIPT" ]; then
+                "$py_bin" "$OPT_SCRIPT" --version 2>/dev/null || echo "pikepdf/Pillow: error" >&2
+            else
+                echo "pikepdf/Pillow: not found" >&2
+            fi
             if command -v cpdf >/dev/null 2>&1; then
                 cpdf -version 2>&1 | head -1
             else
                 echo "cpdf: not found" >&2
             fi
-            exit 0 ;;
-        --dry-run|-n)    dry_run=1 ;;
-        --quiet|-q)      quiet=1 ;;
-        --all|-a|.)      all=1 ;;
-        --)              end_of_opts=1 ;;
-        *)               args+=("$arg") ;;
+            if command -v jpegtran >/dev/null 2>&1; then
+                echo "jpegtran: $(command -v jpegtran)"
+            fi
+            exit 0
+            ;;
+        -Q|--quality)
+            if [ $# -lt 2 ]; then
+                echo "pdfclean: $1 requires an argument" >&2
+                exit 1
+            fi
+            quality="$2"
+            shift 2
+            ;;
+        --quality=*)
+            quality="${1#--quality=}"
+            shift
+            ;;
+        -n|--dry-run)
+            dry_run=1
+            shift
+            ;;
+        -v|--verbose)
+            verbose=1
+            shift
+            ;;
+        -q|--quiet)
+            quiet=1
+            shift
+            ;;
+        --force)
+            force=1
+            shift
+            ;;
+        -a|--all|.)
+            all=1
+            shift
+            ;;
+        --)
+            shift
+            while [ $# -gt 0 ]; do
+                args+=("$1")
+                shift
+            done
+            ;;
+        -*)
+            echo "pdfclean: unknown option '$1'; try 'pdfclean --help'" >&2
+            exit 1
+            ;;
+        *)
+            args+=("$1")
+            shift
+            ;;
     esac
 done
 
+case "$quality" in
+    lossless|high|medium|low) ;;
+    *)
+        echo "pdfclean: invalid quality '$quality' (expected: lossless, high, medium, low)" >&2
+        exit 1
+        ;;
+esac
+
 log() { [ "$quiet" -eq 0 ] && echo "$@"; }
+vlog() { [ "$verbose" -eq 1 ] && [ "$quiet" -eq 0 ] && echo "$@"; }
 
 # Determine file list
 if [ "$all" -eq 1 ] && [ ${#args[@]} -gt 0 ]; then
@@ -91,10 +199,34 @@ if [ ${#files[@]} -eq 0 ]; then
     exit 1
 fi
 
-tmpfile=""
+# Resolve available backends
+py_bin="$(resolve_python || true)"
+has_opt=0
+if [ -n "$py_bin" ] && [ -f "$OPT_SCRIPT" ]; then
+    has_opt=1
+fi
+has_cpdf=0
+if command -v cpdf >/dev/null 2>&1; then
+    has_cpdf=1
+fi
 
-# Clean up temp file on exit/interrupt
-cleanup() { [ -n "$tmpfile" ] && rm -f "$tmpfile"; }
+if [ "$has_opt" -eq 0 ] && [ "$has_cpdf" -eq 0 ]; then
+    echo "pdfclean: no compression backend found (run 'make deps' for pikepdf/Pillow or install 'cpdf')" >&2
+    exit 1
+fi
+
+if [ "$has_opt" -eq 0 ] && [ "$quality" != "lossless" ]; then
+    echo "pdfclean: warning: pikepdf/Pillow not available, falling back to lossless cpdf -squeeze (run 'make deps')" >&2
+fi
+
+tmp_opt=""
+tmp_cpdf=""
+
+# shellcheck disable=SC2317
+cleanup() {
+    [ -n "$tmp_opt" ] && rm -f "$tmp_opt"
+    [ -n "$tmp_cpdf" ] && rm -f "$tmp_cpdf"
+}
 trap cleanup INT TERM EXIT
 
 for file in "${files[@]}"; do
@@ -107,53 +239,104 @@ for file in "${files[@]}"; do
         continue
     fi
 
-    initial_size=$(stat -f%z "$file" 2>/dev/null || stat --format="%s" "$file")
+    initial_size="$(file_size "$file")"
+    dir="$(dirname "$file")"
+    tmp_dir="$dir"
+    [ "$dry_run" -eq 1 ] && tmp_dir="${TMPDIR:-/tmp}"
+    best_file=""
+    best_size="$initial_size"
 
-    # Create temp file in same directory as the source (same filesystem = atomic mv)
-    dir=$(dirname "$file")
-    tmpfile=$(mktemp "${dir}/.pdfclean.XXXXXX")
-
-    if [ "$dry_run" -eq 1 ]; then
-        if cpdf -squeeze "${file}" -o "$tmpfile" >/dev/null 2>&1; then
-            final_size=$(stat -f%z "$tmpfile" 2>/dev/null || stat --format="%s" "$tmpfile")
-            if [ "$final_size" -lt "$initial_size" ]; then
-                reduction=$((initial_size - final_size))
-                percent=$(awk "BEGIN {printf \"%.1f\", ($reduction / $initial_size) * 100}")
-                log "$file: [dry-run] would reduce by $reduction bytes ($percent%)"
-            fi
-        else
-            echo "pdfclean: cpdf -squeeze failed on '$file'" >&2
+    # Stage 1: Surgical image + structural optimizer (pikepdf + Pillow)
+    if [ "$has_opt" -eq 1 ]; then
+        if ! tmp_opt="$(mktemp "${tmp_dir}/.pdfclean.XXXXXX")"; then
+            echo "pdfclean: failed to create temp file for '$file'" >&2
             exit_code=1
+            tmp_opt=""
+            continue
         fi
-        rm -f "$tmpfile"
-        tmpfile=""
+        opt_args=(--quality "$quality")
+        [ "$force" -eq 1 ] && opt_args+=(--force)
+
+        opt_rc=0
+        "$py_bin" "$OPT_SCRIPT" "${opt_args[@]}" "$file" "$tmp_opt" >/dev/null || opt_rc=$?
+
+        if [ "$opt_rc" -eq 3 ]; then
+            echo "pdfclean: '$file' is digitally signed, skipping (use --force to override)" >&2
+            exit_code=1
+            rm -f "$tmp_opt"
+            tmp_opt=""
+            continue
+        elif [ "$opt_rc" -ne 0 ] || ! is_valid_pdf "$tmp_opt"; then
+            if [ "$opt_rc" -eq 0 ]; then
+                echo "pdfclean: optimizer produced invalid PDF for '$file'" >&2
+            fi
+            exit_code=1
+            rm -f "$tmp_opt"
+            tmp_opt=""
+            continue
+        else
+            opt_size="$(file_size "$tmp_opt")"
+            best_file="$tmp_opt"
+            best_size="$opt_size"
+        fi
+    elif [ "$force" -eq 0 ] && LC_ALL=C grep -a -q '/ByteRange' "$file"; then
+        # ISO 32000-1 requires /ByteRange to be uncompressed in signed PDFs.
+        echo "pdfclean: '$file' is digitally signed, skipping (use --force to override)" >&2
+        exit_code=1
         continue
     fi
 
-    if cpdf -squeeze "${file}" -o "$tmpfile" >/dev/null 2>&1; then
-        final_size=$(stat -f%z "$tmpfile" 2>/dev/null || stat --format="%s" "$tmpfile")
+    # Stage 2: Structural squeeze via cpdf (chains onto Stage 1 if available)
+    if [ "$has_cpdf" -eq 1 ]; then
+        if ! tmp_cpdf="$(mktemp "${tmp_dir}/.pdfclean.XXXXXX")"; then
+            echo "pdfclean: failed to create temp file for '$file'" >&2
+            exit_code=1
+            [ -n "$tmp_opt" ] && rm -f "$tmp_opt"
+            tmp_opt=""
+            tmp_cpdf=""
+            continue
+        fi
+        stage2_in="$file"
+        [ -n "$best_file" ] && stage2_in="$best_file"
 
-        if [ "$final_size" -lt "$initial_size" ]; then
-            chmod "$(stat -f%Mp%Lp "$file" 2>/dev/null || stat --format="%a" "$file")" "$tmpfile"
+        if cpdf -squeeze "$stage2_in" -o "$tmp_cpdf" >/dev/null 2>&1 && is_valid_pdf "$tmp_cpdf"; then
+            cpdf_size="$(file_size "$tmp_cpdf")"
+            if [ -z "$best_file" ] || [ "$cpdf_size" -lt "$best_size" ]; then
+                best_file="$tmp_cpdf"
+                best_size="$cpdf_size"
+            fi
+        elif [ -z "$best_file" ]; then
+            echo "pdfclean: failed to compress '$file'" >&2
+            exit_code=1
+            rm -f "$tmp_cpdf"
+            tmp_cpdf=""
+            continue
+        fi
+    fi
+
+    if [ -n "$best_file" ] && [ "$best_size" -lt "$initial_size" ]; then
+        reduction=$((initial_size - best_size))
+        percent="$(awk "BEGIN {printf \"%.1f\", ($reduction / $initial_size) * 100}")"
+
+        if [ "$dry_run" -eq 1 ]; then
+            log "$file: [dry-run] would reduce by $reduction bytes ($percent%)"
+        else
+            chmod "$(stat -f%Mp%Lp "$file" 2>/dev/null || stat --format="%a" "$file")" "$best_file"
             # Preserve extended attributes (Finder tags, Spotlight comments, etc.)
             while IFS= read -r attr; do
-                [ -n "$attr" ] && xattr -wx "$attr" "$(xattr -px "$attr" "$file")" "$tmpfile" 2>/dev/null
+                [ -n "$attr" ] && xattr -wx "$attr" "$(xattr -px "$attr" "$file")" "$best_file" 2>/dev/null
             done < <(xattr "$file" 2>/dev/null)
-            mv "$tmpfile" "${file}"
-            tmpfile=""
-            reduction=$((initial_size - final_size))
-            percent=$(awk "BEGIN {printf \"%.1f\", ($reduction / $initial_size) * 100}")
-            log "$file: reduced by $reduction bytes ($percent%)"
-        else
-            rm -f "$tmpfile"
-            tmpfile=""
+            mv "$best_file" "$file"
+            [ "$best_file" = "$tmp_opt" ] && tmp_opt=""
+            [ "$best_file" = "$tmp_cpdf" ] && tmp_cpdf=""
+            vlog "$file: reduced by $reduction bytes ($percent%)"
         fi
-    else
-        echo "pdfclean: failed to compress '$file'" >&2
-        exit_code=1
-        rm -f "$tmpfile"
-        tmpfile=""
     fi
+
+    [ -n "$tmp_opt" ] && rm -f "$tmp_opt"
+    [ -n "$tmp_cpdf" ] && rm -f "$tmp_cpdf"
+    tmp_opt=""
+    tmp_cpdf=""
 done
 
-exit $exit_code
+exit "$exit_code"
