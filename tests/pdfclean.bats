@@ -134,6 +134,14 @@ setup() {
     [[ "$output" == *"pikepdf"* ]]
 }
 
+@test "-V is alias for --version" {
+    setup_mock_py_reduce
+    run "$SCRIPT" -V
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"pdfclean "* ]]
+    [[ "$output" == *"pikepdf"* ]]
+}
+
 @test "unknown option exits 1 with error" {
     run "$SCRIPT" --bogus-flag a.pdf
     [ "$status" -eq 1 ]

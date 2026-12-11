@@ -27,7 +27,7 @@ Options:
   -v, --verbose        Report each file as it is reduced (default: silent on success)
   -q, --quiet          Suppress all non-error output (overrides --verbose and --dry-run)
       --force          Process digitally signed PDFs instead of skipping them
-      --version        Print version and backend versions, then exit
+  -V, --version        Print version and backend versions, then exit
   -h, --help           Print this help and exit
   --                   End of options; remaining args treated as filenames
 
@@ -95,7 +95,7 @@ while [ $# -gt 0 ]; do
             usage
             exit 0
             ;;
-        --version)
+        -V|--version)
             echo "pdfclean $VERSION"
             py_bin="$(resolve_python || true)"
             if [ -n "$py_bin" ] && [ -f "$OPT_SCRIPT" ]; then

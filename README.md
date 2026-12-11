@@ -27,7 +27,7 @@ pdfclean -- -oddly-named.pdf      # use -- to pass filenames starting with -
 | `-v` | `--verbose` | Report each reduced file (default: silent on success) |
 | `-q` | `--quiet` | Suppress all non-error stdout (overrides `--verbose` and `--dry-run`) |
 | | `--force` | Process digitally signed PDFs instead of skipping them |
-| | `--version` | Print version and backend versions, then exit |
+| `-V` | `--version` | Print version and backend versions, then exit |
 | `-h` | `--help` | Print help and exit |
 | `--` | | End of options; treat remaining args as filenames |
 
@@ -97,7 +97,7 @@ Run tests:
 make test
 ```
 
-Runs both `tests/pdfclean.bats` (33 CLI/mock tests) and `tests/test_optimize.py` (7 surgical `pikepdf`/Pillow unit tests using synthetic PDFs — no real documents required).
+Runs both `tests/pdfclean.bats` (CLI/mock tests) and `tests/test_optimize.py` (surgical `pikepdf`/Pillow unit tests using synthetic PDFs — no real documents required).
 
 ## License
 
