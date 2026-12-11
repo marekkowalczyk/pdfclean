@@ -9,7 +9,7 @@ streams.
 Exit codes:
   0  optimized output written
   1  error
-  2  active digital signature detected (skipped unless --force)
+  3  active digital signature detected (skipped unless --force)
 """
 
 import argparse
@@ -154,9 +154,39 @@ def is_opaque_smask(smask_obj: pikepdf.Stream) -> bool:
         return False
 
 
+def _has_app14_marker(raw: bytes) -> bool:
+    """Return True if a JPEG stream contains an Adobe APP14 marker (0xFFEE)."""
+    if len(raw) < 4 or raw[:2] != b"\xff\xd8":
+        return False
+    pos = 2
+    n = len(raw)
+    while pos + 1 < n:
+        if raw[pos] != 0xFF:
+            return False
+        while pos < n and raw[pos] == 0xFF:
+            pos += 1
+        if pos >= n:
+            return False
+        marker = raw[pos]
+        pos += 1
+        if marker == 0xEE:
+            return True
+        if marker in (0xDA, 0xD9):  # SOS or EOI
+            return False
+        if marker in (0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8):
+            continue
+        if pos + 2 > n:
+            return False
+        seg_len = int.from_bytes(raw[pos : pos + 2], "big")
+        if seg_len < 2:
+            return False
+        pos += seg_len
+    return False
+
+
 def _jpegtran_bytes(raw: bytes, jpegtran: str) -> bytes:
     """Return losslessly Huffman-optimized JPEG bytes, or b'' on failure/no gain."""
-    if not jpegtran:
+    if not jpegtran or _has_app14_marker(raw):
         return b""
     proc = subprocess.run(
         [jpegtran, "-optimize", "-copy", "none"],
@@ -172,6 +202,8 @@ def _jpegtran_bytes(raw: bytes, jpegtran: str) -> bytes:
 def _try_jpegtran(obj: pikepdf.Stream, jpegtran: str) -> bool:
     """Losslessly optimize JPEG Huffman tables in place; return True if smaller."""
     if not jpegtran or obj.get("/Filter") != "/DCTDecode":
+        return False
+    if "/DecodeParms" in obj or _is_unsupported_colorspace(obj.get("/ColorSpace")):
         return False
     try:
         raw = obj.read_raw_bytes()
@@ -236,7 +268,8 @@ def _optimize_lossy(pdf: pikepdf.Pdf, target_dpi: int, quality: int) -> None:
             continue
         if "/Mask" in obj:
             continue
-        if _is_unsupported_colorspace(obj.get("/ColorSpace")):
+        orig_cs = obj.get("/ColorSpace")
+        if _is_unsupported_colorspace(orig_cs):
             continue
 
         smask = obj.get("/SMask")
@@ -279,8 +312,14 @@ def _optimize_lossy(pdf: pikepdf.Pdf, target_dpi: int, quality: int) -> None:
         elif pil.mode not in ("L", "RGB"):
             continue
 
+        # Only collapse DeviceRGB -> DeviceGray so calibrated/ICC profiles are
+        # never silently discarded without color conversion.
         collapsed_gray = False
-        if pil.mode == "RGB" and is_effectively_grayscale(pil):
+        if (
+            pil.mode == "RGB"
+            and orig_cs == pikepdf.Name("/DeviceRGB")
+            and is_effectively_grayscale(pil)
+        ):
             pil = pil.convert("L")
             collapsed_gray = True
 
@@ -296,9 +335,15 @@ def _optimize_lossy(pdf: pikepdf.Pdf, target_dpi: int, quality: int) -> None:
             downsampled = True
 
         is_jpeg_src = "DCTDecode" in flt_str
-        # Photographic /FlateDecode images (>256 unique colors) benefit strongly
-        # from JPEG; flat/low-color diagrams stay lossless.
-        use_jpeg = is_jpeg_src or (pil.getcolors(maxcolors=257) is None)
+        # Photographic /FlateDecode images benefit strongly from JPEG; flat or
+        # low-color diagrams stay lossless. 8-bit grayscale ("L") has at most
+        # 256 possible values, so use a >32-shade threshold for continuous tone.
+        if is_jpeg_src:
+            use_jpeg = True
+        elif pil.mode == "L":
+            use_jpeg = pil.getcolors(maxcolors=33) is None
+        else:
+            use_jpeg = pil.getcolors(maxcolors=257) is None
 
         if use_jpeg:
             # When a JPEG is neither downsampled nor color-collapsed, never
@@ -307,6 +352,7 @@ def _optimize_lossy(pdf: pikepdf.Pdf, target_dpi: int, quality: int) -> None:
             if (
                 jpegtran
                 and obj.get("/Filter") == "/DCTDecode"
+                and "/DecodeParms" not in obj
                 and not downsampled
                 and not collapsed_gray
             ):
@@ -320,12 +366,16 @@ def _optimize_lossy(pdf: pikepdf.Pdf, target_dpi: int, quality: int) -> None:
             if has_real_smask and alpha_ch is not None:
                 comp_smask = zlib.compress(alpha_ch.tobytes(), 9)
 
-            # Only compare against SMask bytes when we are actually replacing or
-            # removing an unshared SMask.
+            # Compare image bytes against what we actually replace in place.
+            # Opaque SMasks are stripped in both branches, and shared real
+            # SMasks remain in the PDF when cloned, so only an unshared real
+            # SMask replaced in place counts toward orig_compare.
             orig_compare = orig_img_bytes
-            if stripped_smask and smask_refcounts.get(smask.objgen, 0) == 1:
-                orig_compare += orig_smask_bytes
-            elif has_real_smask and alpha_ch is not None:
+            if (
+                has_real_smask
+                and alpha_ch is not None
+                and smask_refcounts.get(smask.objgen, 0) == 1
+            ):
                 orig_compare += orig_smask_bytes
 
             if lossless_jt and len(lossless_jt) <= len(new_bytes):
@@ -337,9 +387,12 @@ def _optimize_lossy(pdf: pikepdf.Pdf, target_dpi: int, quality: int) -> None:
                 obj["/Width"] = new_w
                 obj["/Height"] = new_h
                 obj["/BitsPerComponent"] = 8
-                obj["/ColorSpace"] = pikepdf.Name(
-                    "/DeviceGray" if pil.mode == "L" else "/DeviceRGB"
-                )
+                if collapsed_gray:
+                    obj["/ColorSpace"] = pikepdf.Name("/DeviceGray")
+                elif orig_cs is None:
+                    obj["/ColorSpace"] = pikepdf.Name(
+                        "/DeviceGray" if pil.mode == "L" else "/DeviceRGB"
+                    )
                 for key in ("/DecodeParms", "/Decode"):
                     if key in obj:
                         del obj[key]
@@ -376,11 +429,11 @@ def _optimize_lossy(pdf: pikepdf.Pdf, target_dpi: int, quality: int) -> None:
 def optimize_pdf(
     in_path: str, out_path: str, preset: str = "medium", force: bool = False
 ) -> int:
-    """Optimize in_path into out_path. Returns 0 on success, 2 if signed."""
+    """Optimize in_path into out_path. Returns 0 on success, 3 if signed."""
     target_dpi, quality = PRESETS[preset]
     with pikepdf.open(in_path) as pdf:
         if not force and has_active_signature(pdf):
-            return 2
+            return 3
         if target_dpi is None:
             _optimize_lossless(pdf)
         else:
@@ -388,6 +441,7 @@ def optimize_pdf(
         pdf.remove_unreferenced_resources()
         pdf.save(
             out_path,
+            encryption=pdf.is_encrypted,
             object_stream_mode=pikepdf.ObjectStreamMode.generate,
             compress_streams=True,
             recompress_flate=True,

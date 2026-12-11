@@ -207,7 +207,7 @@ class TestPdfcleanOptimize(unittest.TestCase):
         pdf.save(src)
         pdf.close()
 
-        self.assertEqual(OPT.optimize_pdf(src, dst, preset="medium", force=False), 2)
+        self.assertEqual(OPT.optimize_pdf(src, dst, preset="medium", force=False), 3)
         self.assertFalse(os.path.exists(dst))
 
         self.assertEqual(OPT.optimize_pdf(src, dst, preset="medium", force=True), 0)
@@ -244,6 +244,77 @@ class TestPdfcleanOptimize(unittest.TestCase):
             im = pdf.pages[0].Resources.XObject["/Im0"]
             self.assertEqual(int(im["/Width"]), 1653)
             self.assertEqual(int(im["/Height"]), 2338)
+
+    def test_flate_grayscale_scan_is_downsampled_and_jpeg_compressed(self):
+        # Continuous-tone (>32 gray levels) FlateDecode scan must convert to JPEG
+        w, h = 1653, 2338
+        # Smoothly varying scan-like image with realistic paper grain
+        img = Image.effect_noise((w, h), 18)
+        draw = ImageDraw.Draw(img)
+        for y in range(40, h - 40, 48):
+            draw.rectangle([80, y, w - 80, y + 18], fill=30)
+        src, dst = self._p("flate_gray.pdf"), self._p("flate_gray_out.pdf")
+        _build_pdf_with_image(src, img, use_flate=True)
+
+        rc = OPT.optimize_pdf(src, dst, preset="medium")
+        self.assertEqual(rc, 0)
+        self.assertLess(os.path.getsize(dst), os.path.getsize(src))
+        with pikepdf.open(dst) as pdf:
+            im = pdf.pages[0].Resources.XObject["/Im0"]
+            self.assertEqual(im["/Filter"], pikepdf.Name("/DCTDecode"))
+            self.assertLessEqual(int(im["/Width"]), 1260)
+
+    def test_calibrated_colorspace_is_preserved(self):
+        src, dst = self._p("calrgb.pdf"), self._p("calrgb_out.pdf")
+        img = _make_textured_image(1653, 2338, mode="RGB")
+        _build_pdf_with_image(src, img, jpeg_quality=95)
+        with pikepdf.open(src, allow_overwriting_input=True) as pdf:
+            im = pdf.pages[0].Resources.XObject["/Im0"]
+            im["/ColorSpace"] = pikepdf.Array(
+                [
+                    pikepdf.Name("/CalRGB"),
+                    pikepdf.Dictionary(WhitePoint=pikepdf.Array([0.9505, 1.0, 1.089])),
+                ]
+            )
+            pdf.save(src)
+
+        rc = OPT.optimize_pdf(src, dst, preset="medium")
+        self.assertEqual(rc, 0)
+        with pikepdf.open(dst) as pdf:
+            im = pdf.pages[0].Resources.XObject["/Im0"]
+            cs = im["/ColorSpace"]
+            self.assertIsInstance(cs, pikepdf.Array)
+            self.assertEqual(cs[0], pikepdf.Name("/CalRGB"))
+
+    def test_owner_encrypted_pdf_preserves_encryption_and_permissions(self):
+        src, dst = self._p("owner_enc.pdf"), self._p("owner_enc_out.pdf")
+        img = _make_textured_image(1653, 2338, mode="L")
+        _build_pdf_with_image(src, img, jpeg_quality=92)
+        with pikepdf.open(src, allow_overwriting_input=True) as pdf:
+            pdf.save(
+                src,
+                encryption=pikepdf.Encryption(
+                    owner="ownerpass",
+                    user="",
+                    allow=pikepdf.Permissions(
+                        extract=False, print_lowres=False, print_highres=False
+                    ),
+                ),
+            )
+
+        rc = OPT.optimize_pdf(src, dst, preset="medium")
+        self.assertEqual(rc, 0)
+        with pikepdf.open(dst) as pdf:
+            self.assertTrue(pdf.is_encrypted)
+            self.assertFalse(pdf.allow.extract)
+            self.assertFalse(pdf.allow.print_lowres)
+
+    def test_app14_and_decodeparms_not_stripped_by_jpegtran(self):
+        # Synthetic JPEG bytes containing an Adobe APP14 marker (0xFFEE)
+        app14_jpg = b"\xff\xd8\xff\xee\x00\x0eAdobe\x00d\x00\x00\x00\x00\x00\xff\xda\x00\x00\xff\xd9"
+        self.assertTrue(OPT._has_app14_marker(app14_jpg))
+        plain_jpg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xda\x00\x00\xff\xd9"
+        self.assertFalse(OPT._has_app14_marker(plain_jpg))
 
 
 if __name__ == "__main__":

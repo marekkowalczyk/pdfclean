@@ -241,19 +241,26 @@ for file in "${files[@]}"; do
 
     initial_size="$(file_size "$file")"
     dir="$(dirname "$file")"
+    tmp_dir="$dir"
+    [ "$dry_run" -eq 1 ] && tmp_dir="${TMPDIR:-/tmp}"
     best_file=""
     best_size="$initial_size"
 
     # Stage 1: Surgical image + structural optimizer (pikepdf + Pillow)
     if [ "$has_opt" -eq 1 ]; then
-        tmp_opt="$(mktemp "${dir}/.pdfclean.XXXXXX")"
+        if ! tmp_opt="$(mktemp "${tmp_dir}/.pdfclean.XXXXXX")"; then
+            echo "pdfclean: failed to create temp file for '$file'" >&2
+            exit_code=1
+            tmp_opt=""
+            continue
+        fi
         opt_args=(--quality "$quality")
         [ "$force" -eq 1 ] && opt_args+=(--force)
 
         opt_rc=0
         "$py_bin" "$OPT_SCRIPT" "${opt_args[@]}" "$file" "$tmp_opt" >/dev/null || opt_rc=$?
 
-        if [ "$opt_rc" -eq 2 ]; then
+        if [ "$opt_rc" -eq 3 ]; then
             echo "pdfclean: '$file' is digitally signed, skipping (use --force to override)" >&2
             exit_code=1
             rm -f "$tmp_opt"
@@ -272,11 +279,23 @@ for file in "${files[@]}"; do
             best_file="$tmp_opt"
             best_size="$opt_size"
         fi
+    elif [ "$force" -eq 0 ] && LC_ALL=C grep -a -q '/ByteRange' "$file"; then
+        # ISO 32000-1 requires /ByteRange to be uncompressed in signed PDFs.
+        echo "pdfclean: '$file' is digitally signed, skipping (use --force to override)" >&2
+        exit_code=1
+        continue
     fi
 
     # Stage 2: Structural squeeze via cpdf (chains onto Stage 1 if available)
     if [ "$has_cpdf" -eq 1 ]; then
-        tmp_cpdf="$(mktemp "${dir}/.pdfclean.XXXXXX")"
+        if ! tmp_cpdf="$(mktemp "${tmp_dir}/.pdfclean.XXXXXX")"; then
+            echo "pdfclean: failed to create temp file for '$file'" >&2
+            exit_code=1
+            [ -n "$tmp_opt" ] && rm -f "$tmp_opt"
+            tmp_opt=""
+            tmp_cpdf=""
+            continue
+        fi
         stage2_in="$file"
         [ -n "$best_file" ] && stage2_in="$best_file"
 

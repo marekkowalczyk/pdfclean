@@ -77,8 +77,11 @@ for a in "$@"; do
     fi
 done
 echo "$@" >> "$MOCK_PY_LOG"
-# Last argument is output path
-out="${@: -1}"
+# Last argument is output path (Bash 3.2 compatible)
+out=""
+for a in "$@"; do
+    out="$a"
+done
 printf '%%PDF-1.5\n%%optimized\n' > "$out"
 EOF
     chmod +x "$BATS_TEST_TMPDIR/mock_py"
@@ -86,19 +89,20 @@ EOF
     export MOCK_PY_LOG="$BATS_TEST_TMPDIR/mock_py.log"
 }
 
-# Install a mock Python optimizer that reports a digitally signed PDF (exit 2)
+# Install a mock Python optimizer that reports a digitally signed PDF (exit 3)
 setup_mock_py_signed() {
     cat > "$BATS_TEST_TMPDIR/mock_py_signed" <<'EOF'
 #!/usr/bin/env bash
 shift
 force=0
+out=""
 for a in "$@"; do
     [ "$a" = "--force" ] && force=1
+    out="$a"
 done
 if [ "$force" -eq 0 ]; then
-    exit 2
+    exit 3
 fi
-out="${@: -1}"
 printf '%%PDF-1.5\n%%forced\n' > "$out"
 EOF
     chmod +x "$BATS_TEST_TMPDIR/mock_py_signed"
@@ -367,6 +371,21 @@ setup() {
     run "$SCRIPT" -v --force signed.pdf
     [ "$status" -eq 0 ]
     [[ "$output" == *"reduced by"* ]]
+    [ "$(cat signed.pdf)" != "$original" ]
+}
+
+@test "cpdf-only fallback skips digitally signed PDF unless --force" {
+    setup_mock_cpdf_reduce
+    printf '%%PDF-1.4\n1 0 obj\n<</Type /Sig /ByteRange [0 10 20 30]>>\nendobj\n%%%%EOF\n' > signed.pdf
+    original=$(cat signed.pdf)
+
+    run "$SCRIPT" -Q lossless signed.pdf
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"digitally signed"* ]]
+    [ "$(cat signed.pdf)" = "$original" ]
+
+    run "$SCRIPT" -v --force -Q lossless signed.pdf
+    [ "$status" -eq 0 ]
     [ "$(cat signed.pdf)" != "$original" ]
 }
 
