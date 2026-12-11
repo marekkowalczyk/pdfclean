@@ -15,9 +15,11 @@ Exit codes:
 import argparse
 import io
 import math
+import os
 import shutil
 import subprocess
 import sys
+from typing import Optional
 import zlib
 
 import pikepdf
@@ -457,6 +459,77 @@ def optimize_pdf(
     return 0
 
 
+def _run_one(in_path: str, out_path: str, preset: str, force: bool) -> int:
+    try:
+        return optimize_pdf(in_path, out_path, preset=preset, force=force)
+    except pikepdf.PasswordError:
+        print(
+            f"pdfclean: '{in_path}' is encrypted, skipping",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 1
+    except Exception as exc:
+        print(
+            f"pdfclean: failed to optimize '{in_path}': {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 1
+
+
+def _read_nul_field(stream) -> Optional[bytes]:
+    """Read one NUL-terminated field from binary stream; return None at clean EOF."""
+    chunks = bytearray()
+    while True:
+        b = stream.read(1)
+        if not b:
+            if not chunks:
+                return None
+            raise EOFError("truncated NUL-delimited record")
+        if b == b"\x00":
+            return bytes(chunks)
+        chunks.extend(b)
+
+
+def run_batch(
+    preset: str = "medium",
+    force: bool = False,
+    stdin_buf=None,
+    stdout=None,
+) -> int:
+    """Process NUL-delimited (in_path, out_path) pairs from stdin_buf.
+
+    Writes one newline-terminated status code ('0', '1', or '3') per pair to
+    stdout and flushes immediately so callers can stream files through a single
+    Python process.
+    """
+    if stdin_buf is None:
+        stdin_buf = sys.stdin.buffer
+    if stdout is None:
+        stdout = sys.stdout
+
+    while True:
+        try:
+            in_raw = _read_nul_field(stdin_buf)
+        except EOFError:
+            return 1
+        if in_raw is None:
+            return 0
+        try:
+            out_raw = _read_nul_field(stdin_buf)
+        except EOFError:
+            return 1
+        if out_raw is None:
+            return 1
+
+        rc = _run_one(
+            os.fsdecode(in_raw), os.fsdecode(out_raw), preset=preset, force=force
+        )
+        stdout.write(f"{rc}\n")
+        stdout.flush()
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="pdfclean-optimize",
@@ -474,6 +547,11 @@ def main(argv=None) -> int:
         help="Process digitally signed PDFs instead of skipping them",
     )
     parser.add_argument(
+        "--batch",
+        action="store_true",
+        help="Stream NUL-delimited input/output path pairs from stdin",
+    )
+    parser.add_argument(
         "--version",
         action="store_true",
         help="Print backend versions and exit",
@@ -486,19 +564,15 @@ def main(argv=None) -> int:
         print(f"pikepdf {pikepdf.__version__} / Pillow {Image.__version__}")
         return 0
 
+    if args.batch:
+        if args.input or args.output:
+            parser.error("input and output paths cannot be used with --batch")
+        return run_batch(preset=args.quality, force=args.force)
+
     if not args.input or not args.output:
         parser.error("input and output paths are required")
 
-    try:
-        return optimize_pdf(
-            args.input, args.output, preset=args.quality, force=args.force
-        )
-    except pikepdf.PasswordError:
-        print(f"pdfclean: '{args.input}' is encrypted, skipping", file=sys.stderr)
-        return 1
-    except Exception as exc:
-        print(f"pdfclean: failed to optimize '{args.input}': {exc}", file=sys.stderr)
-        return 1
+    return _run_one(args.input, args.output, preset=args.quality, force=args.force)
 
 
 if __name__ == "__main__":
