@@ -31,7 +31,7 @@ PRESETS = {
 }
 
 SKIP_FILTERS = ("JPXDecode", "JBIG2Decode", "CCITTFaxDecode")
-SKIP_COLORSPACES = ("CMYK", "Separation", "DeviceN", "Indexed")
+SKIP_COLORSPACES = ("CMYK", "Separation", "DeviceN", "Indexed", "Lab")
 DOWNSAMPLE_THRESHOLD = 1.05
 MIN_IMAGE_DIM = 32
 GRAY_TOLERANCE = 8
@@ -146,6 +146,8 @@ def is_effectively_grayscale(img_rgb: Image.Image, tol: int = GRAY_TOLERANCE) ->
 
 def is_opaque_smask(smask_obj: pikepdf.Stream) -> bool:
     """Return True if an /SMask stream is fully opaque (all pixels >= 254)."""
+    if "/Decode" in smask_obj or "/Matte" in smask_obj:
+        return False
     try:
         pim = pikepdf.PdfImage(smask_obj).as_pil_image()
         lo, _ = pim.convert("L").getextrema()
@@ -260,13 +262,13 @@ def _optimize_lossy(pdf: pikepdf.Pdf, target_dpi: int, quality: int) -> None:
             h = int(obj.get("/Height", 0))
         except Exception:
             continue
-        if bpc < 8 or w < MIN_IMAGE_DIM or h < MIN_IMAGE_DIM:
+        if bpc != 8 or w < MIN_IMAGE_DIM or h < MIN_IMAGE_DIM:
             continue
 
         flt_str = str(obj.get("/Filter"))
         if any(tok in flt_str for tok in SKIP_FILTERS):
             continue
-        if "/Mask" in obj:
+        if "/Mask" in obj or "/Decode" in obj:
             continue
         orig_cs = obj.get("/ColorSpace")
         if _is_unsupported_colorspace(orig_cs):
@@ -276,6 +278,8 @@ def _optimize_lossy(pdf: pikepdf.Pdf, target_dpi: int, quality: int) -> None:
         stripped_smask = False
         has_real_smask = False
         if isinstance(smask, pikepdf.Stream):
+            if "/Decode" in smask or "/Matte" in smask:
+                continue
             if is_opaque_smask(smask):
                 stripped_smask = True
             else:
@@ -302,15 +306,19 @@ def _optimize_lossy(pdf: pikepdf.Pdf, target_dpi: int, quality: int) -> None:
 
         alpha_ch = None
         if pil.mode == "RGBA":
-            if not stripped_smask:
-                alpha_ch = pil.getchannel("A")
             pil = pil.convert("RGB")
         elif pil.mode == "LA":
-            if not stripped_smask:
-                alpha_ch = pil.getchannel("A")
             pil = pil.convert("L")
         elif pil.mode not in ("L", "RGB"):
             continue
+
+        if has_real_smask:
+            try:
+                alpha_ch = pikepdf.PdfImage(smask).as_pil_image().convert("L")
+                if alpha_ch.size != pil.size:
+                    continue
+            except Exception:
+                continue
 
         # Only collapse DeviceRGB -> DeviceGray so calibrated/ICC profiles are
         # never silently discarded without color conversion.
