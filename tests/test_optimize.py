@@ -1,8 +1,11 @@
 """Unit tests for lib/pdfclean-optimize.py using synthetic minimal PDFs."""
 
+import contextlib
 import importlib.util
 import io
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 import zlib
@@ -315,6 +318,111 @@ class TestPdfcleanOptimize(unittest.TestCase):
         self.assertTrue(OPT._has_app14_marker(app14_jpg))
         plain_jpg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xda\x00\x00\xff\xd9"
         self.assertFalse(OPT._has_app14_marker(plain_jpg))
+
+    def test_batch_mode_processes_mixed_files_and_unicode_paths(self):
+        img = _make_textured_image(1653, 2338, mode="L")
+        normal_src, normal_dst = self._p("normal.pdf"), self._p("normal_out.pdf")
+        _build_pdf_with_image(normal_src, img, jpeg_quality=92)
+
+        unicode_src = self._p("załącznik testowy.pdf")
+        unicode_dst = self._p("załącznik_out.pdf")
+        _build_pdf_with_image(unicode_src, img, jpeg_quality=92)
+
+        signed_src, signed_dst = self._p("signed.pdf"), self._p("signed_out.pdf")
+        pdf = pikepdf.Pdf.new()
+        pdf.add_blank_page()
+        sig_dict = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name("/Sig"),
+                Filter=pikepdf.Name("/Adobe.PPKLite"),
+                ByteRange=pikepdf.Array([0, 10, 20, 30]),
+                Contents=pikepdf.String(b"00"),
+            )
+        )
+        pdf.Root["/AcroForm"] = pikepdf.Dictionary(
+            Fields=pikepdf.Array([pikepdf.Dictionary(FT=pikepdf.Name("/Sig"), V=sig_dict)])
+        )
+        pdf.save(signed_src)
+        pdf.close()
+
+        bad_src, bad_dst = self._p("bad.pdf"), self._p("bad_out.pdf")
+        with open(bad_src, "wb") as fh:
+            fh.write(b"not a pdf")
+
+        payload = b"".join(
+            os.fsencode(p) + b"\x00"
+            for p in (
+                normal_src, normal_dst,
+                signed_src, signed_dst,
+                bad_src, bad_dst,
+                unicode_src, unicode_dst,
+            )
+        )
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc = OPT.run_batch(
+                preset="medium", force=False, stdin_buf=io.BytesIO(payload), stdout=out_buf
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(out_buf.getvalue().splitlines(), ["0", "3", "1", "0"])
+        self.assertIn("failed to optimize", err_buf.getvalue())
+        self.assertIn("bad.pdf", err_buf.getvalue())
+        self.assertLess(os.path.getsize(normal_dst), os.path.getsize(normal_src))
+        self.assertFalse(os.path.exists(signed_dst))
+        self.assertLess(os.path.getsize(unicode_dst), os.path.getsize(unicode_src))
+
+    def test_batch_mode_handles_empty_and_truncated_input(self):
+        out_buf = io.StringIO()
+        self.assertEqual(
+            OPT.run_batch(stdin_buf=io.BytesIO(b""), stdout=out_buf), 0
+        )
+        self.assertEqual(out_buf.getvalue(), "")
+
+        # Odd field count (missing output path)
+        self.assertEqual(
+            OPT.run_batch(stdin_buf=io.BytesIO(b"only_input.pdf\x00"), stdout=io.StringIO()),
+            1,
+        )
+        # Missing trailing NUL
+        self.assertEqual(
+            OPT.run_batch(stdin_buf=io.BytesIO(b"truncated"), stdout=io.StringIO()),
+            1,
+        )
+
+    def test_cli_batch_subprocess_streams_without_eof(self):
+        img = _make_textured_image(1653, 2338, mode="L")
+        src1, dst1 = self._p("s1.pdf"), self._p("d1.pdf")
+        src2, dst2 = self._p("s2.pdf"), self._p("d2.pdf")
+        _build_pdf_with_image(src1, img, jpeg_quality=92)
+        _build_pdf_with_image(src2, img, jpeg_quality=92)
+
+        proc = subprocess.Popen(
+            [sys.executable, str(MODULE_PATH), "--batch", "--quality", "medium"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            # Send first pair and verify response arrives before sending second pair
+            proc.stdin.write(os.fsencode(src1) + b"\x00" + os.fsencode(dst1) + b"\x00")
+            proc.stdin.flush()
+            self.assertEqual(proc.stdout.readline(), b"0\n")
+            self.assertTrue(os.path.exists(dst1))
+
+            proc.stdin.write(os.fsencode(src2) + b"\x00" + os.fsencode(dst2) + b"\x00")
+            proc.stdin.flush()
+            self.assertEqual(proc.stdout.readline(), b"0\n")
+            self.assertTrue(os.path.exists(dst2))
+
+            proc.stdin.close()
+            self.assertEqual(proc.wait(timeout=10), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+            proc.stderr.close()
 
 
 if __name__ == "__main__":

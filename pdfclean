@@ -219,15 +219,88 @@ if [ "$has_opt" -eq 0 ] && [ "$quality" != "lossless" ]; then
     echo "pdfclean: warning: pikepdf/Pillow not available, falling back to lossless cpdf -squeeze (run 'make deps')" >&2
 fi
 
+base_tmp="${TMPDIR:-/tmp}"
+base_tmp="${base_tmp%/}"
+[ -z "$base_tmp" ] && base_tmp="/"
+
 tmp_opt=""
 tmp_cpdf=""
+worker_dir=""
+worker_pid=""
+worker_active=0
+
+stop_worker() {
+    local mode="${1:-graceful}"
+    if [ "$worker_active" -eq 1 ]; then
+        exec 7>&-
+        exec 8<&-
+        worker_active=0
+    fi
+    if [ -n "$worker_pid" ]; then
+        if [ "$mode" = "force" ] && kill -0 "$worker_pid" 2>/dev/null; then
+            kill "$worker_pid" 2>/dev/null || true
+        fi
+        wait "$worker_pid" 2>/dev/null || true
+        worker_pid=""
+    fi
+    if [ -n "$worker_dir" ]; then
+        rm -rf "$worker_dir"
+        worker_dir=""
+    fi
+}
+
+start_worker() {
+    worker_dir="$(mktemp -d "${base_tmp}/.pdfclean-worker.XXXXXX")" || return 1
+    if ! mkfifo "$worker_dir/in" "$worker_dir/out"; then
+        rm -rf "$worker_dir"
+        worker_dir=""
+        return 1
+    fi
+    local opt_args
+    opt_args=(--batch --quality "$quality")
+    [ "$force" -eq 1 ] && opt_args+=(--force)
+    "$py_bin" "$OPT_SCRIPT" "${opt_args[@]}" < "$worker_dir/in" > "$worker_dir/out" &
+    worker_pid=$!
+    exec 7> "$worker_dir/in"
+    exec 8< "$worker_dir/out"
+    worker_active=1
+}
+
+run_optimizer() {
+    local in_file="$1"
+    local out_file="$2"
+    local rc=""
+
+    if [ "$worker_active" -eq 1 ]; then
+        if ( printf '%s\0%s\0' "$in_file" "$out_file" >&7 ) 2>/dev/null && IFS= read -r rc <&8; then
+            case "$rc" in
+                0|1|3) return "$rc" ;;
+            esac
+        fi
+        stop_worker force
+        echo "pdfclean: optimizer worker exited unexpectedly on '$in_file'" >&2
+        return 1
+    fi
+
+    local opt_args
+    opt_args=(--quality "$quality")
+    [ "$force" -eq 1 ] && opt_args+=(--force)
+    "$py_bin" "$OPT_SCRIPT" "${opt_args[@]}" "$in_file" "$out_file" >/dev/null
+}
 
 # shellcheck disable=SC2317
 cleanup() {
     [ -n "$tmp_opt" ] && rm -f "$tmp_opt"
     [ -n "$tmp_cpdf" ] && rm -f "$tmp_cpdf"
+    stop_worker force
 }
-trap cleanup INT TERM EXIT
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [ "$has_opt" -eq 1 ] && [ "${#files[@]}" -gt 1 ]; then
+    start_worker || true
+fi
 
 for file in "${files[@]}"; do
     # Normalize filenames starting with - so tools don't treat them as flags
@@ -242,7 +315,7 @@ for file in "${files[@]}"; do
     initial_size="$(file_size "$file")"
     dir="$(dirname "$file")"
     tmp_dir="$dir"
-    [ "$dry_run" -eq 1 ] && tmp_dir="${TMPDIR:-/tmp}"
+    [ "$dry_run" -eq 1 ] && tmp_dir="$base_tmp"
     best_file=""
     best_size="$initial_size"
 
@@ -254,15 +327,12 @@ for file in "${files[@]}"; do
             tmp_opt=""
             continue
         fi
-        opt_args=(--quality "$quality")
-        [ "$force" -eq 1 ] && opt_args+=(--force)
 
         opt_rc=0
-        "$py_bin" "$OPT_SCRIPT" "${opt_args[@]}" "$file" "$tmp_opt" >/dev/null || opt_rc=$?
+        run_optimizer "$file" "$tmp_opt" || opt_rc=$?
 
         if [ "$opt_rc" -eq 3 ]; then
             echo "pdfclean: '$file' is digitally signed, skipping (use --force to override)" >&2
-            exit_code=1
             rm -f "$tmp_opt"
             tmp_opt=""
             continue
@@ -282,7 +352,6 @@ for file in "${files[@]}"; do
     elif [ "$force" -eq 0 ] && LC_ALL=C grep -a -q '/ByteRange' "$file"; then
         # ISO 32000-1 requires /ByteRange to be uncompressed in signed PDFs.
         echo "pdfclean: '$file' is digitally signed, skipping (use --force to override)" >&2
-        exit_code=1
         continue
     fi
 
@@ -339,4 +408,5 @@ for file in "${files[@]}"; do
     tmp_cpdf=""
 done
 
+stop_worker
 exit "$exit_code"

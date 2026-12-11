@@ -64,19 +64,29 @@ EOF
 }
 
 # Install a mock Python optimizer (via PDFCLEAN_PYTHON) that records args and
-# writes a smaller valid PDF (20 bytes) to the last argument.
+# writes a smaller valid PDF (20 bytes) to the output path. Supports both
+# single-file mode and --batch NUL-delimited worker mode.
 setup_mock_py_reduce() {
     cat > "$BATS_TEST_TMPDIR/mock_py" <<'EOF'
 #!/usr/bin/env bash
-# First arg is OPT_SCRIPT; handle --version or normal invocation
+# First arg is OPT_SCRIPT; handle --version, --batch, or single-file invocation
 shift
+batch=0
 for a in "$@"; do
     if [ "$a" = "--version" ]; then
         echo "pikepdf 10.0 / Pillow 13.0"
         exit 0
     fi
+    [ "$a" = "--batch" ] && batch=1
 done
 echo "$@" >> "$MOCK_PY_LOG"
+if [ "$batch" -eq 1 ]; then
+    while IFS= read -r -d '' in_path && IFS= read -r -d '' out_path; do
+        printf '%%PDF-1.5\n%%optimized\n' > "$out_path"
+        echo "0"
+    done
+    exit 0
+fi
 # Last argument is output path (Bash 3.2 compatible)
 out=""
 for a in "$@"; do
@@ -90,20 +100,50 @@ EOF
 }
 
 # Install a mock Python optimizer that reports a digitally signed PDF (exit 3)
+# for files whose name contains "signed", and reduces all others (supports --batch).
 setup_mock_py_signed() {
     cat > "$BATS_TEST_TMPDIR/mock_py_signed" <<'EOF'
 #!/usr/bin/env bash
 shift
 force=0
+batch=0
+in_arg=""
 out=""
 for a in "$@"; do
     [ "$a" = "--force" ] && force=1
+    [ "$a" = "--batch" ] && batch=1
+    in_arg="$out"
     out="$a"
 done
-if [ "$force" -eq 0 ]; then
-    exit 3
+handle_one() {
+    local src="$1" dst="$2"
+    case "$src" in
+        *fail*)
+            echo "pdfclean: failed to optimize '$src': mock error" >&2
+            return 1
+            ;;
+        *signed*)
+            if [ "$force" -eq 0 ]; then
+                return 3
+            fi
+            printf '%%PDF-1.5\n%%forced\n' > "$dst"
+            return 0
+            ;;
+        *)
+            printf '%%PDF-1.5\n%%optimized\n' > "$dst"
+            return 0
+            ;;
+    esac
+}
+if [ "$batch" -eq 1 ]; then
+    while IFS= read -r -d '' src && IFS= read -r -d '' dst; do
+        rc=0
+        handle_one "$src" "$dst" || rc=$?
+        echo "$rc"
+    done
+    exit 0
 fi
-printf '%%PDF-1.5\n%%forced\n' > "$out"
+handle_one "$in_arg" "$out"
 EOF
     chmod +x "$BATS_TEST_TMPDIR/mock_py_signed"
     export PDFCLEAN_PYTHON="$BATS_TEST_TMPDIR/mock_py_signed"
@@ -366,13 +406,13 @@ setup() {
     [[ "$(cat "$MOCK_PY_LOG")" == *"--quality high"* ]]
 }
 
-@test "digitally signed PDF is skipped by default and processed with --force" {
+@test "digitally signed PDF is skipped with exit 0 by default and processed with --force" {
     setup_mock_py_signed
     make_pdf signed.pdf
     original=$(cat signed.pdf)
 
     run "$SCRIPT" signed.pdf
-    [ "$status" -eq 1 ]
+    [ "$status" -eq 0 ]
     [[ "$output" == *"digitally signed"* ]]
     [ "$(cat signed.pdf)" = "$original" ]
 
@@ -382,19 +422,29 @@ setup() {
     [ "$(cat signed.pdf)" != "$original" ]
 }
 
-@test "cpdf-only fallback skips digitally signed PDF unless --force" {
+@test "cpdf-only fallback skips digitally signed PDF with exit 0 unless --force" {
     setup_mock_cpdf_reduce
     printf '%%PDF-1.4\n1 0 obj\n<</Type /Sig /ByteRange [0 10 20 30]>>\nendobj\n%%%%EOF\n' > signed.pdf
     original=$(cat signed.pdf)
 
     run "$SCRIPT" -Q lossless signed.pdf
-    [ "$status" -eq 1 ]
+    [ "$status" -eq 0 ]
     [[ "$output" == *"digitally signed"* ]]
     [ "$(cat signed.pdf)" = "$original" ]
 
     run "$SCRIPT" -v --force -Q lossless signed.pdf
     [ "$status" -eq 0 ]
     [ "$(cat signed.pdf)" != "$original" ]
+}
+
+@test "signed PDF skip alongside real failure still exits 1" {
+    setup_mock_cpdf_reduce
+    printf '%%PDF-1.4\n1 0 obj\n<</Type /Sig /ByteRange [0 10 20 30]>>\nendobj\n%%%%EOF\n' > signed.pdf
+
+    run "$SCRIPT" -Q lossless signed.pdf ghost.pdf
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"digitally signed"* ]]
+    [[ "$output" == *"not found"* ]]
 }
 
 @test "fallback warning printed when pikepdf missing and lossy preset requested" {
@@ -420,6 +470,83 @@ setup() {
     make_pdf good.pdf
     run "$SCRIPT" -Q lossless good.pdf ghost.pdf
     [ "$status" -eq 1 ]
+}
+
+@test "multi-file batch invokes Python optimizer once via --batch" {
+    setup_mock_py_reduce
+    make_pdf a.pdf
+    make_pdf "b with spaces.pdf"
+    make_pdf "-c.pdf"
+    export TMPDIR="$BATS_TEST_TMPDIR/custom_tmp/"
+    mkdir -p "$TMPDIR"
+
+    run "$SCRIPT" -v -- a.pdf "b with spaces.pdf" "-c.pdf"
+    [ "$status" -eq 0 ]
+    # Exactly one Python invocation for all three files
+    [ "$(wc -l < "$MOCK_PY_LOG" | tr -d ' ')" -eq 1 ]
+    [[ "$(cat "$MOCK_PY_LOG")" == *"--batch --quality medium"* ]]
+    [ "$(wc -c < a.pdf | tr -d ' ')" -eq 20 ]
+    [ "$(wc -c < "b with spaces.pdf" | tr -d ' ')" -eq 20 ]
+    [ "$(wc -c < "-c.pdf" | tr -d ' ')" -eq 20 ]
+    # No leftover worker directories or temp files
+    leftover=$(ls -A "$TMPDIR" 2>/dev/null | wc -l | tr -d ' ')
+    [ "$leftover" -eq 0 ]
+}
+
+@test "multi-file batch with signed PDFs skips them and exits 0" {
+    setup_mock_py_signed
+    make_pdf good.pdf
+    make_pdf signed1.pdf
+    make_pdf signed2.pdf
+    orig_signed=$(cat signed1.pdf)
+
+    run "$SCRIPT" -v good.pdf signed1.pdf signed2.pdf
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"good.pdf: reduced by"* ]]
+    [[ "$output" == *"'signed1.pdf' is digitally signed, skipping"* ]]
+    [[ "$output" == *"'signed2.pdf' is digitally signed, skipping"* ]]
+    [ "$(wc -c < good.pdf | tr -d ' ')" -eq 20 ]
+    [ "$(cat signed1.pdf)" = "$orig_signed" ]
+}
+
+@test "multi-file batch recovers when Python worker crashes mid-batch" {
+    cat > "$BATS_TEST_TMPDIR/mock_py_crash" <<'EOF'
+#!/usr/bin/env bash
+shift
+batch=0
+out=""
+for a in "$@"; do
+    [ "$a" = "--batch" ] && batch=1
+    out="$a"
+done
+if [ "$batch" -eq 1 ]; then
+    count=0
+    while IFS= read -r -d '' src && IFS= read -r -d '' dst; do
+        count=$((count + 1))
+        if [ "$count" -eq 2 ]; then
+            exit 139
+        fi
+        printf '%%PDF-1.5\n%%optimized\n' > "$dst"
+        echo "0"
+    done
+    exit 0
+fi
+printf '%%PDF-1.5\n%%fallback\n' > "$out"
+EOF
+    chmod +x "$BATS_TEST_TMPDIR/mock_py_crash"
+    export PDFCLEAN_PYTHON="$BATS_TEST_TMPDIR/mock_py_crash"
+
+    make_pdf one.pdf
+    make_pdf two.pdf
+    make_pdf three.pdf
+    orig_two=$(cat two.pdf)
+
+    run "$SCRIPT" -v one.pdf two.pdf three.pdf
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"optimizer worker exited unexpectedly"* ]]
+    [ "$(wc -c < one.pdf | tr -d ' ')" -eq 20 ]
+    [ "$(cat two.pdf)" = "$orig_two" ]
+    [ "$(wc -c < three.pdf | tr -d ' ')" -eq 19 ]
 }
 
 # ---------------------------------------------------------------------------
