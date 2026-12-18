@@ -53,12 +53,17 @@ resolve_python() {
         fi
         return 1
     fi
-    if [ -x "$SCRIPT_DIR/.venv/bin/python" ]; then
-        if "$SCRIPT_DIR/.venv/bin/python" -c "import pikepdf, PIL" >/dev/null 2>&1; then
-            echo "$SCRIPT_DIR/.venv/bin/python"
-            return 0
+    local cand
+    for cand in "$SCRIPT_DIR/.venv/bin/python" "$SCRIPT_DIR/.venv/bin/python3"; do
+        if [ -x "$cand" ]; then
+            # Venv interpreter exists: probe it once; do not also spawn system python3
+            # unless this interpreter cannot import the optimizer deps.
+            if "$cand" -c "import pikepdf, PIL" >/dev/null 2>&1; then
+                echo "$cand"
+                return 0
+            fi
         fi
-    fi
+    done
     if command -v python3 >/dev/null 2>&1; then
         if python3 -c "import pikepdf, PIL" >/dev/null 2>&1; then
             command -v python3
@@ -221,15 +226,100 @@ fi
 
 tmp_opt=""
 tmp_cpdf=""
+batch_jobs=""
+batch_results=""
+stage1_paths=()
+stage1_rcs=()
+use_batch=0
 
 # shellcheck disable=SC2317
 cleanup() {
     [ -n "$tmp_opt" ] && rm -f "$tmp_opt"
     [ -n "$tmp_cpdf" ] && rm -f "$tmp_cpdf"
+    [ -n "$batch_jobs" ] && rm -f "$batch_jobs"
+    [ -n "$batch_results" ] && rm -f "$batch_results"
+    if [ "${#stage1_paths[@]}" -gt 0 ]; then
+        local p
+        for p in "${stage1_paths[@]}"; do
+            [ -n "$p" ] && rm -f "$p"
+        done
+    fi
 }
 trap cleanup INT TERM EXIT
 
+# One Python startup for multi-file Stage 1 when using the real optimizer.
+# Mocks set PDFCLEAN_PYTHON, so existing per-file tests keep the old CLI.
+if [ "$has_opt" -eq 1 ] && [ "${#files[@]}" -gt 1 ] && [ -z "${PDFCLEAN_PYTHON:-}" ]; then
+    batch_jobs="$(mktemp "${TMPDIR:-/tmp}/.pdfclean.jobs.XXXXXX")" || batch_jobs=""
+    batch_results="$(mktemp "${TMPDIR:-/tmp}/.pdfclean.rcs.XXXXXX")" || batch_results=""
+    if [ -n "$batch_jobs" ] && [ -n "$batch_results" ]; then
+        : > "$batch_jobs"
+        batch_i=0
+        batch_ok=1
+        for file in "${files[@]}"; do
+            [[ "$file" == -* ]] && file="./$file"
+            stage1_paths[batch_i]=""
+            stage1_rcs[batch_i]=""
+            if [ -f "$file" ]; then
+                batch_dir="$(dirname "$file")"
+                [ "$dry_run" -eq 1 ] && batch_dir="${TMPDIR:-/tmp}"
+                if batch_tmp="$(mktemp "${batch_dir}/.pdfclean.XXXXXX")"; then
+                    stage1_paths[batch_i]="$batch_tmp"
+                    printf '%s\0%s\0' "$file" "$batch_tmp" >> "$batch_jobs"
+                else
+                    batch_ok=0
+                    break
+                fi
+            fi
+            batch_i=$((batch_i + 1))
+        done
+        if [ "$batch_ok" -eq 1 ]; then
+            opt_args=(--quality "$quality" --batch)
+            [ "$force" -eq 1 ] && opt_args+=(--force)
+            if "$py_bin" "$OPT_SCRIPT" "${opt_args[@]}" < "$batch_jobs" > "$batch_results"; then
+                :
+            fi
+            batch_i=0
+            result_i=0
+            while IFS= read -r rc_line || [ -n "$rc_line" ]; do
+                while [ "$batch_i" -lt "${#files[@]}" ] && [ -z "${stage1_paths[batch_i]}" ]; do
+                    batch_i=$((batch_i + 1))
+                done
+                if [ "$batch_i" -ge "${#files[@]}" ]; then
+                    break
+                fi
+                stage1_rcs[batch_i]="$rc_line"
+                batch_i=$((batch_i + 1))
+                result_i=$((result_i + 1))
+            done < "$batch_results"
+            expected=0
+            for file in "${files[@]}"; do
+                [[ "$file" == -* ]] && file="./$file"
+                [ -f "$file" ] && expected=$((expected + 1))
+            done
+            if [ "$result_i" -eq "$expected" ]; then
+                use_batch=1
+            fi
+        fi
+        if [ "$use_batch" -eq 0 ]; then
+            if [ "${#stage1_paths[@]}" -gt 0 ]; then
+                for p in "${stage1_paths[@]}"; do
+                    [ -n "$p" ] && rm -f "$p"
+                done
+            fi
+            stage1_paths=()
+            stage1_rcs=()
+        fi
+    fi
+    [ -n "$batch_jobs" ] && rm -f "$batch_jobs"
+    [ -n "$batch_results" ] && rm -f "$batch_results"
+    batch_jobs=""
+    batch_results=""
+fi
+
+file_index=-1
 for file in "${files[@]}"; do
+    file_index=$((file_index + 1))
     # Normalize filenames starting with - so tools don't treat them as flags
     [[ "$file" == -* ]] && file="./$file"
 
@@ -245,20 +335,33 @@ for file in "${files[@]}"; do
     [ "$dry_run" -eq 1 ] && tmp_dir="${TMPDIR:-/tmp}"
     best_file=""
     best_size="$initial_size"
+    stage1_ok=0
 
     # Stage 1: Surgical image + structural optimizer (pikepdf + Pillow)
     if [ "$has_opt" -eq 1 ]; then
-        if ! tmp_opt="$(mktemp "${tmp_dir}/.pdfclean.XXXXXX")"; then
-            echo "pdfclean: failed to create temp file for '$file'" >&2
-            exit_code=1
-            tmp_opt=""
-            continue
-        fi
-        opt_args=(--quality "$quality")
-        [ "$force" -eq 1 ] && opt_args+=(--force)
-
         opt_rc=0
-        "$py_bin" "$OPT_SCRIPT" "${opt_args[@]}" "$file" "$tmp_opt" >/dev/null || opt_rc=$?
+        if [ "$use_batch" -eq 1 ]; then
+            tmp_opt="${stage1_paths[file_index]}"
+            stage1_paths[file_index]=""
+            opt_rc="${stage1_rcs[file_index]:-1}"
+            if [ -z "$tmp_opt" ]; then
+                echo "pdfclean: failed to create temp file for '$file'" >&2
+                exit_code=1
+                tmp_opt=""
+                continue
+            fi
+        else
+            if ! tmp_opt="$(mktemp "${tmp_dir}/.pdfclean.XXXXXX")"; then
+                echo "pdfclean: failed to create temp file for '$file'" >&2
+                exit_code=1
+                tmp_opt=""
+                continue
+            fi
+            opt_args=(--quality "$quality")
+            [ "$force" -eq 1 ] && opt_args+=(--force)
+
+            "$py_bin" "$OPT_SCRIPT" "${opt_args[@]}" "$file" "$tmp_opt" >/dev/null || opt_rc=$?
+        fi
 
         if [ "$opt_rc" -eq 3 ]; then
             echo "pdfclean: '$file' is digitally signed, skipping (use --force to override)" >&2
@@ -275,9 +378,15 @@ for file in "${files[@]}"; do
             tmp_opt=""
             continue
         else
+            stage1_ok=1
             opt_size="$(file_size "$tmp_opt")"
-            best_file="$tmp_opt"
-            best_size="$opt_size"
+            if [ "$opt_size" -lt "$initial_size" ]; then
+                best_file="$tmp_opt"
+                best_size="$opt_size"
+            else
+                rm -f "$tmp_opt"
+                tmp_opt=""
+            fi
         fi
     elif [ "$force" -eq 0 ] && LC_ALL=C grep -a -q '/ByteRange' "$file"; then
         # ISO 32000-1 requires /ByteRange to be uncompressed in signed PDFs.
@@ -286,7 +395,7 @@ for file in "${files[@]}"; do
         continue
     fi
 
-    # Stage 2: Structural squeeze via cpdf (chains onto Stage 1 if available)
+    # Stage 2: Structural squeeze via cpdf (chains onto Stage 1 if available and smaller)
     if [ "$has_cpdf" -eq 1 ]; then
         if ! tmp_cpdf="$(mktemp "${tmp_dir}/.pdfclean.XXXXXX")"; then
             echo "pdfclean: failed to create temp file for '$file'" >&2
@@ -301,11 +410,11 @@ for file in "${files[@]}"; do
 
         if cpdf -squeeze "$stage2_in" -o "$tmp_cpdf" >/dev/null 2>&1 && is_valid_pdf "$tmp_cpdf"; then
             cpdf_size="$(file_size "$tmp_cpdf")"
-            if [ -z "$best_file" ] || [ "$cpdf_size" -lt "$best_size" ]; then
+            if [ "$cpdf_size" -lt "$best_size" ]; then
                 best_file="$tmp_cpdf"
                 best_size="$cpdf_size"
             fi
-        elif [ -z "$best_file" ]; then
+        elif [ -z "$best_file" ] && [ "$stage1_ok" -eq 0 ]; then
             echo "pdfclean: failed to compress '$file'" >&2
             exit_code=1
             rm -f "$tmp_cpdf"

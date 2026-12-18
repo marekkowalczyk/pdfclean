@@ -286,7 +286,8 @@ def _optimize_lossy(pdf: pikepdf.Pdf, target_dpi: int, quality: int) -> None:
                 has_real_smask = True
 
         try:
-            orig_img_bytes = len(obj.read_raw_bytes())
+            raw_img_bytes = obj.read_raw_bytes()
+            orig_img_bytes = len(raw_img_bytes)
             orig_smask_bytes = (
                 len(smask.read_raw_bytes()) if isinstance(smask, pikepdf.Stream) else 0
             )
@@ -364,7 +365,7 @@ def _optimize_lossy(pdf: pikepdf.Pdf, target_dpi: int, quality: int) -> None:
                 and not downsampled
                 and not collapsed_gray
             ):
-                lossless_jt = _jpegtran_bytes(obj.read_raw_bytes(), jpegtran)
+                lossless_jt = _jpegtran_bytes(raw_img_bytes, jpegtran)
 
             buf = io.BytesIO()
             pil.save(buf, format="JPEG", quality=quality, optimize=True)
@@ -478,6 +479,11 @@ def main(argv=None) -> int:
         action="store_true",
         help="Print backend versions and exit",
     )
+    parser.add_argument(
+        "--batch",
+        action="store_true",
+        help="Read NUL-separated input/output path pairs from stdin; print one exit code per pair",
+    )
     parser.add_argument("input", nargs="?")
     parser.add_argument("output", nargs="?")
     args = parser.parse_args(argv)
@@ -485,6 +491,9 @@ def main(argv=None) -> int:
     if args.version:
         print(f"pikepdf {pikepdf.__version__} / Pillow {Image.__version__}")
         return 0
+
+    if args.batch:
+        return _run_batch(preset=args.quality, force=args.force)
 
     if not args.input or not args.output:
         parser.error("input and output paths are required")
@@ -499,6 +508,32 @@ def main(argv=None) -> int:
     except Exception as exc:
         print(f"pdfclean: failed to optimize '{args.input}': {exc}", file=sys.stderr)
         return 1
+
+
+def _optimize_one(in_path: str, out_path: str, preset: str, force: bool) -> int:
+    try:
+        return optimize_pdf(in_path, out_path, preset=preset, force=force)
+    except pikepdf.PasswordError:
+        print(f"pdfclean: '{in_path}' is encrypted, skipping", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"pdfclean: failed to optimize '{in_path}': {exc}", file=sys.stderr)
+        return 1
+
+
+def _run_batch(preset: str, force: bool) -> int:
+    raw = sys.stdin.buffer.read().split(b"\0")
+    paths = [p.decode("utf-8", "surrogateescape") for p in raw if p]
+    if len(paths) % 2 != 0:
+        print("pdfclean: --batch requires NUL-separated input/output pairs", file=sys.stderr)
+        return 1
+    overall = 0
+    for i in range(0, len(paths), 2):
+        rc = _optimize_one(paths[i], paths[i + 1], preset, force)
+        print(rc)
+        if rc != 0:
+            overall = 1
+    return overall
 
 
 if __name__ == "__main__":
