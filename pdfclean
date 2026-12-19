@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-VERSION="2.0.1"
+VERSION="2.0.2"
 TOOL_NAME="pdfclean"
 # Resolve /usr/local/bin symlink so vendored lib/ and .venv/ are found in the tool repo.
 SCRIPT_DIR="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
