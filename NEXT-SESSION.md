@@ -5,6 +5,7 @@
 - [x] ~~Merged PR #5: digitally signed skips exit 0; multi-file runs stream through one Python `--batch` worker~~
 - [x] ~~Released `v2.0.2` and pinned it in `pdftools` `v1.1.6`~~
 - [x] ~~Verified: `make test` 41/41 bats + 15/15 Python unit tests~~
+- [x] ~~Re-close: `master` matches origin and `v2.0.2` remains the pinned release~~
 
 ## Immediate
 

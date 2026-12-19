@@ -2,6 +2,19 @@
 
 Continuous improvement log. Each session ends with a brief review: what went well, what didn't, what to change. This is the POOGI (Process Of Ongoing Improvement) record for this project.
 
+## 2026-12-19 — Re-close after v2.0.2 pin
+
+**What went well:**
+- Re-close found `master` matching origin, `v2.0.2` released, and `make test` still 41/41 bats + 15/15 unit.
+
+**What didn't go well:**
+- Nothing new in this repo. The suite re-close was requested because a finished release chain looked hung.
+
+**What we'll do differently:**
+- After a release sitting, confirm `gh release view` before treating a long command as stuck.
+
+---
+
 ## 2026-12-19 — v2.0.2 release
 
 **What went well:**
