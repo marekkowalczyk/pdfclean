@@ -2,6 +2,20 @@
 
 Continuous improvement log. Each session ends with a brief review: what went well, what didn't, what to change. This is the POOGI (Process Of Ongoing Improvement) record for this project.
 
+## 2026-12-19 — v2.0.2 release
+
+**What went well:**
+- Conflict resolution kept the streaming `--batch` worker and signed-skip exit 0, plus v2.0.1 Stage 2 input selection, then `make test` stayed 41/41 bats + 15/15 unit on the merge and on the `v2.0.2` tag.
+- `VERSION` was bumped only in the release sitting, then pinned in `pdftools` `v1.1.6`.
+
+**What didn't go well:**
+- After the merge, `master` still reported `2.0.1` until the patch sitting. Archive would have left the new behavior untagged and unpinned.
+
+**What we'll do differently:**
+- After merging an optimizer/CLI PR, patch-bump, tag, and pin in the same sitting before treating the repo as released.
+
+---
+
 ## 2026-12-19 — v2.0.1 release
 
 **What went well:**
