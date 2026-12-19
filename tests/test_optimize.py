@@ -312,6 +312,27 @@ class TestPdfcleanOptimize(unittest.TestCase):
             self.assertFalse(pdf.allow.extract)
             self.assertFalse(pdf.allow.print_lowres)
 
+    def test_batch_cli_optimizes_multiple_files(self):
+        src1, dst1 = self._p("batch1.pdf"), self._p("batch1_out.pdf")
+        src2, dst2 = self._p("batch2.pdf"), self._p("batch2_out.pdf")
+        img = _make_textured_image(400, 400, mode="L")
+        _build_pdf_with_image(src1, img)
+        _build_pdf_with_image(src2, img)
+        payload = b"\0".join(
+            p.encode("utf-8") for p in (src1, dst1, src2, dst2)
+        ) + b"\0"
+        proc = subprocess.run(
+            [sys.executable, str(MODULE_PATH), "--quality", "lossless", "--batch"],
+            input=payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        self.assertEqual(proc.stdout.decode().split(), ["0", "0"])
+        self.assertTrue(Path(dst1).is_file())
+        self.assertTrue(Path(dst2).is_file())
+
     def test_app14_and_decodeparms_not_stripped_by_jpegtran(self):
         # Synthetic JPEG bytes containing an Adobe APP14 marker (0xFFEE)
         app14_jpg = b"\xff\xd8\xff\xee\x00\x0eAdobe\x00d\x00\x00\x00\x00\x00\xff\xda\x00\x00\xff\xd9"

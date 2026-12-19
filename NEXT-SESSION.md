@@ -2,23 +2,25 @@
 
 ## Completed last session
 
-- [x] ~~Shipped `pdfclean v2.0.0`: surgical `lib/pdfclean-optimize.py` (`pikepdf` + `Pillow` + optional `jpegtran`) chained with `cpdf -squeeze`, `--quality`, `-v`/`--verbose`, `--force` + active digital-signature guard, `-V` alias, and synced `lib/pdftools-globs.sh`~~
-- [x] ~~Hardened image filter guards (`/Lab`, 16-bit, `/Decode`, `/Matte`, `APP14`, owner encryption, `/SMask` budget) with unit tests~~
-- [x] ~~Tagged `v2.0.0`, pinned in `pdftools` `VERSIONS`, and verified `.venv` (`pikepdf` + `Pillow`), `cpdf`, and `jpegtran` on macOS via `pdftools doctor`~~
+- [x] ~~Merged Phase 1+2: Stage 2 squeezes the original when Stage 1 bloats, jpegtran reuses cached raw bytes, `.venv/bin/python3` fallback, optimizer `--batch` for multi-file runs, synced `lib/pdftools-globs.sh`~~
+- [x] ~~Released `v2.0.1` and pinned it in `pdftools` `v1.1.5`~~
+- [x] ~~Verified: `make test` 37/37 bats + 12/12 Python unit tests~~
 
 ## Immediate
 
-- Decide whether to make `marekkowalczyk/pdfclean` public on GitHub (`gh repo edit marekkowalczyk/pdfclean --visibility public`) — currently private.
+- Rebase open PR #5 (`cursor/signed-exit-zero-batch-python-3153`) onto current `master` before merging; it overlaps the optimizer and CLI in `v2.0.1`.
 
 ## Follow-ups
 
 - Run follow-up workflow-PDF edge-case experiments ([MAN-1209](https://linear.app/mandarine/issue/MAN-1209/pdfclean-run-compression-and-edge-case-experiments-on-additional-real)) on additional real documents (color ScanSnap scans, macOS Quartz Print-to-PDF, `mdtopdf`, `pdfbates`/`pdfsecret`, e-Doręczenia/ePUAP PDFs).
 - Consider M2 (`--analyze` / `--info`) built on `lib/pdfclean-optimize.py`'s existing placement/image walker.
+- Suite Phase 3B lists `--target-mb`, `--linearize`, `--max-dpi` / `--jpeg-quality`, and `--analyze`/`--info`.
 
 ## Current state
 
-- Release: `v2.0.0` (pinned in `pdftools v1.1.3`).
-- `make test`: 35/35 bats tests + 11/11 Python unit tests pass.
+- GitHub Release is `v2.0.1`, pinned in `pdftools` `v1.1.5`.
+- `make test`: 37/37 bats tests + 12/12 Python unit tests pass.
+- `marekkowalczyk/pdfclean` is public.
 
 ## Process notes
 

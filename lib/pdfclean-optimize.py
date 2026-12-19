@@ -288,7 +288,8 @@ def _optimize_lossy(pdf: pikepdf.Pdf, target_dpi: int, quality: int) -> None:
                 has_real_smask = True
 
         try:
-            orig_img_bytes = len(obj.read_raw_bytes())
+            raw_img_bytes = obj.read_raw_bytes()
+            orig_img_bytes = len(raw_img_bytes)
             orig_smask_bytes = (
                 len(smask.read_raw_bytes()) if isinstance(smask, pikepdf.Stream) else 0
             )
@@ -366,7 +367,7 @@ def _optimize_lossy(pdf: pikepdf.Pdf, target_dpi: int, quality: int) -> None:
                 and not downsampled
                 and not collapsed_gray
             ):
-                lossless_jt = _jpegtran_bytes(obj.read_raw_bytes(), jpegtran)
+                lossless_jt = _jpegtran_bytes(raw_img_bytes, jpegtran)
 
             buf = io.BytesIO()
             pil.save(buf, format="JPEG", quality=quality, optimize=True)

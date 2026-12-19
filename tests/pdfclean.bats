@@ -465,6 +465,32 @@ setup() {
     [ "$(wc -c < a.pdf | tr -d ' ')" -eq 9 ]
 }
 
+@test "multi-stage passes original file to cpdf when Stage 1 bloats output" {
+    local cpdf_log="$BATS_TEST_TMPDIR/cpdf.log"
+    cat > "$BATS_TEST_TMPDIR/mock_py_bloat" <<'EOF'
+#!/usr/bin/env bash
+out="${@: -1}"
+if [ "$1" = "--version" ]; then echo "pikepdf mock / Pillow mock"; exit 0; fi
+printf '%%PDF-1.4\n%s\n%%%%EOF\n' "$(printf 'x%.0s' {1..200})" > "$out"
+EOF
+    chmod +x "$BATS_TEST_TMPDIR/mock_py_bloat"
+    export PDFCLEAN_PYTHON="$BATS_TEST_TMPDIR/mock_py_bloat"
+
+    cat > "$BATS_TEST_TMPDIR/cpdf" <<EOF
+#!/usr/bin/env bash
+echo "\$2" >> "$cpdf_log"
+out="\${@: -1}"
+printf '%%PDF-1.4\n%%%%EOF\n' > "\$out"
+EOF
+    chmod +x "$BATS_TEST_TMPDIR/cpdf"
+    export PATH="$BATS_TEST_TMPDIR:$PATH"
+
+    make_pdf a.pdf
+    run "$SCRIPT" a.pdf
+    [ "$status" -eq 0 ]
+    [ "$(cat "$cpdf_log")" = "a.pdf" ]
+}
+
 @test "exit 1 when some files fail and some succeed" {
     setup_mock_cpdf_noreduce
     make_pdf good.pdf
@@ -581,4 +607,20 @@ EOF
     [ "$status" -eq 0 ]
     [ -f top.pdf ]
     [ -f sub/nested.pdf ]
+}
+
+@test "real optimizer batch processes multiple files in one Python startup" {
+    if [ ! -x "$BATS_TEST_DIRNAME/../.venv/bin/python" ]; then
+        skip "pdfclean .venv not available"
+    fi
+    if ! command -v cpdf >/dev/null 2>&1; then
+        skip "cpdf not installed"
+    fi
+    unset PDFCLEAN_PYTHON || true
+    cpdf -create-pdf -o a.pdf
+    cpdf -create-pdf -o b.pdf
+    run "$SCRIPT" -Q lossless a.pdf b.pdf
+    [ "$status" -eq 0 ]
+    [ -f a.pdf ]
+    [ -f b.pdf ]
 }

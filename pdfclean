@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-VERSION="2.0.0"
+VERSION="2.0.1"
 TOOL_NAME="pdfclean"
 # Resolve /usr/local/bin symlink so vendored lib/ and .venv/ are found in the tool repo.
 SCRIPT_DIR="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
@@ -53,12 +53,17 @@ resolve_python() {
         fi
         return 1
     fi
-    if [ -x "$SCRIPT_DIR/.venv/bin/python" ]; then
-        if "$SCRIPT_DIR/.venv/bin/python" -c "import pikepdf, PIL" >/dev/null 2>&1; then
-            echo "$SCRIPT_DIR/.venv/bin/python"
-            return 0
+    local cand
+    for cand in "$SCRIPT_DIR/.venv/bin/python" "$SCRIPT_DIR/.venv/bin/python3"; do
+        if [ -x "$cand" ]; then
+            # Venv interpreter exists: probe it once; do not also spawn system python3
+            # unless this interpreter cannot import the optimizer deps.
+            if "$cand" -c "import pikepdf, PIL" >/dev/null 2>&1; then
+                echo "$cand"
+                return 0
+            fi
         fi
-    fi
+    done
     if command -v python3 >/dev/null 2>&1; then
         if python3 -c "import pikepdf, PIL" >/dev/null 2>&1; then
             command -v python3
@@ -288,7 +293,8 @@ run_optimizer() {
     "$py_bin" "$OPT_SCRIPT" "${opt_args[@]}" "$in_file" "$out_file" >/dev/null
 }
 
-# shellcheck disable=SC2317
+# Invoked via EXIT trap. shellcheck 0.11 reports SC2329; older versions used SC2317.
+# shellcheck disable=SC2317,SC2329
 cleanup() {
     [ -n "$tmp_opt" ] && rm -f "$tmp_opt"
     [ -n "$tmp_cpdf" ] && rm -f "$tmp_cpdf"
@@ -318,6 +324,7 @@ for file in "${files[@]}"; do
     [ "$dry_run" -eq 1 ] && tmp_dir="$base_tmp"
     best_file=""
     best_size="$initial_size"
+    stage1_ok=0
 
     # Stage 1: Surgical image + structural optimizer (pikepdf + Pillow)
     if [ "$has_opt" -eq 1 ]; then
@@ -345,9 +352,15 @@ for file in "${files[@]}"; do
             tmp_opt=""
             continue
         else
+            stage1_ok=1
             opt_size="$(file_size "$tmp_opt")"
-            best_file="$tmp_opt"
-            best_size="$opt_size"
+            if [ "$opt_size" -lt "$initial_size" ]; then
+                best_file="$tmp_opt"
+                best_size="$opt_size"
+            else
+                rm -f "$tmp_opt"
+                tmp_opt=""
+            fi
         fi
     elif [ "$force" -eq 0 ] && LC_ALL=C grep -a -q '/ByteRange' "$file"; then
         # ISO 32000-1 requires /ByteRange to be uncompressed in signed PDFs.
@@ -355,7 +368,7 @@ for file in "${files[@]}"; do
         continue
     fi
 
-    # Stage 2: Structural squeeze via cpdf (chains onto Stage 1 if available)
+    # Stage 2: Structural squeeze via cpdf (chains onto Stage 1 if available and smaller)
     if [ "$has_cpdf" -eq 1 ]; then
         if ! tmp_cpdf="$(mktemp "${tmp_dir}/.pdfclean.XXXXXX")"; then
             echo "pdfclean: failed to create temp file for '$file'" >&2
@@ -370,11 +383,11 @@ for file in "${files[@]}"; do
 
         if cpdf -squeeze "$stage2_in" -o "$tmp_cpdf" >/dev/null 2>&1 && is_valid_pdf "$tmp_cpdf"; then
             cpdf_size="$(file_size "$tmp_cpdf")"
-            if [ -z "$best_file" ] || [ "$cpdf_size" -lt "$best_size" ]; then
+            if [ "$cpdf_size" -lt "$best_size" ]; then
                 best_file="$tmp_cpdf"
                 best_size="$cpdf_size"
             fi
-        elif [ -z "$best_file" ]; then
+        elif [ -z "$best_file" ] && [ "$stage1_ok" -eq 0 ]; then
             echo "pdfclean: failed to compress '$file'" >&2
             exit_code=1
             rm -f "$tmp_cpdf"

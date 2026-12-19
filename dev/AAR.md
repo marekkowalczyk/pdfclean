@@ -2,6 +2,34 @@
 
 Continuous improvement log. Each session ends with a brief review: what went well, what didn't, what to change. This is the POOGI (Process Of Ongoing Improvement) record for this project.
 
+## 2026-12-19 — v2.0.1 release
+
+**What went well:**
+- Phase 1+2 merged, `VERSION` bumped to `2.0.1`, tag and GitHub Release published, then pinned in `pdftools` `v1.1.5`.
+- `make test` stayed 37/37 bats + 12/12 unit after the bump.
+
+**What didn't go well:**
+- Open PR #5 still targets the pre-`v2.0.1` optimizer/CLI and needs a rebase.
+
+**What we'll do differently:**
+- Rebase overlapping optimizer PRs onto the released default branch before merging.
+
+---
+
+## 2026-12-18 — Stage 2 input selection, optimizer batch mode, glob helper sync
+
+**What went well:**
+- Regression bats for "Stage 1 bloats → cpdf sees the original file" locked the correctness fix.
+- `--batch` stayed optional and single-file CLI compatible; mock `PDFCLEAN_PYTHON` tests still use the per-file path.
+
+**What didn't go well:**
+- `VERSION` was still `2.0.0` after behavior changes; tagging then would have been wrong.
+
+**What we'll do differently:**
+- Patch-bump `VERSION` only in the release sitting with the `pdftools` BOM.
+
+---
+
 ## 2026-12-11 — Surgical image optimizer (v2.0.0), code-review hardening, suite glob sync
 
 *(Note: this session crossed context compaction; benchmark and early review details are reconstructed from git history and session summary.)*
