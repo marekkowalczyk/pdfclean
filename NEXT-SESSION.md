@@ -2,13 +2,12 @@
 
 ## Completed last session
 
-- [x] ~~Shipped `pdfclean v2.0.0`: surgical `lib/pdfclean-optimize.py` (`pikepdf` + `Pillow` + optional `jpegtran`) chained with `cpdf -squeeze`, `--quality`, `-v`/`--verbose`, `--force` + active digital-signature guard, `-V` alias, and synced `lib/pdftools-globs.sh`~~
-- [x] ~~Hardened image filter guards (`/Lab`, 16-bit, `/Decode`, `/Matte`, `APP14`, owner encryption, `/SMask` budget) with unit tests~~
-- [x] ~~Tagged `v2.0.0`, pinned in `pdftools` `VERSIONS`, and verified `.venv` (`pikepdf` + `Pillow`), `cpdf`, and `jpegtran` on macOS via `pdftools doctor`~~
+- [x] ~~Suite review: Stage 2 squeezes the original when Stage 1 bloats, jpegtran reuses cached raw bytes, `.venv/bin/python3` fallback, optimizer `--batch` for multi-file runs, synced `lib/pdftools-globs.sh`~~
+- [x] ~~Verified: `make test` 37/37 bats + 12/12 Python unit tests~~
 
 ## Immediate
 
-- Decide whether to make `marekkowalczyk/pdfclean` public on GitHub (`gh repo edit marekkowalczyk/pdfclean --visibility public`) — currently private.
+- Push the unpushed correctness/perf commit and open a PR. Do not tag until `VERSION` is patch-bumped and `pdftools` `VERSIONS` is updated.
 
 ## Follow-ups
 
@@ -17,8 +16,9 @@
 
 ## Current state
 
-- Release: `v2.0.0` (pinned in `pdftools v1.1.3`).
-- `make test`: 35/35 bats tests + 11/11 Python unit tests pass.
+- GitHub release remains `v2.0.0`. Phase 1+2 live as a local feature commit until the PR lands.
+- `make test`: 37/37 bats tests + 12/12 Python unit tests pass.
+- `marekkowalczyk/pdfclean` is public.
 
 ## Process notes
 

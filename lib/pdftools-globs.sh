@@ -118,11 +118,25 @@ pdftools_array_contains() {
     return 1
 }
 
-# Accept one candidate into seen/out array names.
+# Normalize path for deduplication (strip leading ./ segments).
+pdftools_normalize_path() {
+    local p="$1"
+    while :; do
+        case "$p" in
+            ./*) p="${p#./}" ;;
+            *)   break ;;
+        esac
+    done
+    printf '%s' "$p"
+}
+
+# Accept one candidate into seen/out state.
+# Uses caller's _pdftools_seen_str (O(1) fork-free dedup) when set.
 pdftools_accept_path() {
     local path="$1"
     local seen_name="$2"
     local out_name="$3"
+    local norm sep
 
     if [ ! -f "$path" ]; then
         echo "${TOOL_NAME}: '$path' not found, skipping" >&2
@@ -134,6 +148,22 @@ pdftools_accept_path() {
         PDFTOOLS_EXPAND_STATUS=1
         return
     fi
+
+    if [ "${_pdftools_use_fast_seen:-0}" -eq 1 ]; then
+        norm="$(pdftools_normalize_path "$path")"
+        sep=$'\x1f'
+        case "$_pdftools_seen_str" in
+            *"${sep}${norm}${sep}"*)
+                echo "${TOOL_NAME}: '$path' specified more than once, skipping duplicate" >&2
+                PDFTOOLS_EXPAND_STATUS=1
+                return
+                ;;
+        esac
+        _pdftools_seen_str="${_pdftools_seen_str}${norm}${sep}"
+        pdftools_array_append "$out_name" "$path"
+        return
+    fi
+
     if pdftools_array_contains "$seen_name" "$path"; then
         echo "${TOOL_NAME}: '$path' specified more than once, skipping duplicate" >&2
         PDFTOOLS_EXPAND_STATUS=1
@@ -148,7 +178,9 @@ pdftools_expand_args() {
     local arg matches match
     local -a _pdftools_seen=()
     local -a _pdftools_out=()
-    local __i __len __cur
+    local _pdftools_use_fast_seen=1
+    local _pdftools_seen_str=$'\x1f'
+    local __i __len
 
     PDFTOOLS_EXPAND_STATUS=0
 
@@ -182,15 +214,12 @@ EOF
         __i=$((__i + 1))
     done
 
-    # Copy _pdftools_out back into the caller's array
-    eval "$array_name=()"
-    __len="$(pdftools_array_len _pdftools_out)"
-    __i=0
-    while [ "$__i" -lt "$__len" ]; do
-        __cur="$(pdftools_array_get _pdftools_out "$__i")"
-        pdftools_array_append "$array_name" "$__cur"
-        __i=$((__i + 1))
-    done
+    # Copy _pdftools_out back into the caller's array without per-element subshells.
+    if [ "${#_pdftools_out[@]}" -gt 0 ]; then
+        eval "$array_name=(\"\${_pdftools_out[@]}\")"
+    else
+        eval "$array_name=()"
+    fi
 
     return "$PDFTOOLS_EXPAND_STATUS"
 }
