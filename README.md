@@ -2,7 +2,7 @@
 
 Batch PDF compression tool. Compresses PDF files in-place using surgical image optimization (`pikepdf` + `Pillow`) and structural squeezing (`cpdf -squeeze`), keeping the original if no size reduction is achieved.
 
-Preserves OCR text layers, fonts, `pdfstamp`/`pdfrem` markers, bookmarks, and interactive AcroForms byte-for-byte. Digitally signed PDFs (`/ByteRange` + `/Sig`) are detected and skipped by default unless `--force` is passed.
+Preserves OCR text layers, fonts, `pdfstamp`/`pdfrem` markers, bookmarks, and interactive AcroForms byte-for-byte. Digitally signed PDFs (`/ByteRange` + `/Sig`) are detected and skipped by default (warning on stderr, exit 0) unless `--force` is passed.
 
 ## Usage
 
@@ -72,8 +72,8 @@ If `.venv` (`pikepdf`/`Pillow`) is not installed, `pdfclean` falls back to lossl
 
 For each PDF file:
 
-1. Checks for active cryptographic signatures (`/ByteRange` + `/Sig`) and skips unless `--force` is given
-2. Runs surgical image + structural optimization (`lib/pdfclean-optimize.py`) into a temp file in the same directory:
+1. Checks for active cryptographic signatures (`/ByteRange` + `/Sig`) and skips with a stderr warning (exit 0) unless `--force` is given
+2. Runs surgical image + structural optimization (`lib/pdfclean-optimize.py`) into a temp file in the same directory (multi-file runs reuse a single `--batch` Python worker process to avoid repeated startup overhead):
    - Modifies only `/Subtype /Image` XObjects — never re-distills page content streams, OCR text, fonts, `pdfstamp`/`pdfrem` markers, or AcroForms
    - Computes effective DPI from page placement matrices (including nested Form XObjects)
    - Collapses false-RGB grayscale scans to 1-channel `/DeviceGray` and strips redundant opaque `/SMask`s

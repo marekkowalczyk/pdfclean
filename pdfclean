@@ -224,102 +224,91 @@ if [ "$has_opt" -eq 0 ] && [ "$quality" != "lossless" ]; then
     echo "pdfclean: warning: pikepdf/Pillow not available, falling back to lossless cpdf -squeeze (run 'make deps')" >&2
 fi
 
+base_tmp="${TMPDIR:-/tmp}"
+base_tmp="${base_tmp%/}"
+[ -z "$base_tmp" ] && base_tmp="/"
+
 tmp_opt=""
 tmp_cpdf=""
-batch_jobs=""
-batch_results=""
-stage1_paths=()
-stage1_rcs=()
-use_batch=0
+worker_dir=""
+worker_pid=""
+worker_active=0
 
-# shellcheck disable=SC2317
+stop_worker() {
+    local mode="${1:-graceful}"
+    if [ "$worker_active" -eq 1 ]; then
+        exec 7>&-
+        exec 8<&-
+        worker_active=0
+    fi
+    if [ -n "$worker_pid" ]; then
+        if [ "$mode" = "force" ] && kill -0 "$worker_pid" 2>/dev/null; then
+            kill "$worker_pid" 2>/dev/null || true
+        fi
+        wait "$worker_pid" 2>/dev/null || true
+        worker_pid=""
+    fi
+    if [ -n "$worker_dir" ]; then
+        rm -rf "$worker_dir"
+        worker_dir=""
+    fi
+}
+
+start_worker() {
+    worker_dir="$(mktemp -d "${base_tmp}/.pdfclean-worker.XXXXXX")" || return 1
+    if ! mkfifo "$worker_dir/in" "$worker_dir/out"; then
+        rm -rf "$worker_dir"
+        worker_dir=""
+        return 1
+    fi
+    local opt_args
+    opt_args=(--batch --quality "$quality")
+    [ "$force" -eq 1 ] && opt_args+=(--force)
+    "$py_bin" "$OPT_SCRIPT" "${opt_args[@]}" < "$worker_dir/in" > "$worker_dir/out" &
+    worker_pid=$!
+    exec 7> "$worker_dir/in"
+    exec 8< "$worker_dir/out"
+    worker_active=1
+}
+
+run_optimizer() {
+    local in_file="$1"
+    local out_file="$2"
+    local rc=""
+
+    if [ "$worker_active" -eq 1 ]; then
+        if ( printf '%s\0%s\0' "$in_file" "$out_file" >&7 ) 2>/dev/null && IFS= read -r rc <&8; then
+            case "$rc" in
+                0|1|3) return "$rc" ;;
+            esac
+        fi
+        stop_worker force
+        echo "pdfclean: optimizer worker exited unexpectedly on '$in_file'" >&2
+        return 1
+    fi
+
+    local opt_args
+    opt_args=(--quality "$quality")
+    [ "$force" -eq 1 ] && opt_args+=(--force)
+    "$py_bin" "$OPT_SCRIPT" "${opt_args[@]}" "$in_file" "$out_file" >/dev/null
+}
+
+# Invoked via EXIT trap. shellcheck 0.11 reports SC2329; older versions used SC2317.
+# shellcheck disable=SC2317,SC2329
 cleanup() {
     [ -n "$tmp_opt" ] && rm -f "$tmp_opt"
     [ -n "$tmp_cpdf" ] && rm -f "$tmp_cpdf"
-    [ -n "$batch_jobs" ] && rm -f "$batch_jobs"
-    [ -n "$batch_results" ] && rm -f "$batch_results"
-    if [ "${#stage1_paths[@]}" -gt 0 ]; then
-        local p
-        for p in "${stage1_paths[@]}"; do
-            [ -n "$p" ] && rm -f "$p"
-        done
-    fi
+    stop_worker force
 }
-trap cleanup INT TERM EXIT
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-# One Python startup for multi-file Stage 1 when using the real optimizer.
-# Mocks set PDFCLEAN_PYTHON, so existing per-file tests keep the old CLI.
-if [ "$has_opt" -eq 1 ] && [ "${#files[@]}" -gt 1 ] && [ -z "${PDFCLEAN_PYTHON:-}" ]; then
-    batch_jobs="$(mktemp "${TMPDIR:-/tmp}/.pdfclean.jobs.XXXXXX")" || batch_jobs=""
-    batch_results="$(mktemp "${TMPDIR:-/tmp}/.pdfclean.rcs.XXXXXX")" || batch_results=""
-    if [ -n "$batch_jobs" ] && [ -n "$batch_results" ]; then
-        : > "$batch_jobs"
-        batch_i=0
-        batch_ok=1
-        for file in "${files[@]}"; do
-            [[ "$file" == -* ]] && file="./$file"
-            stage1_paths[batch_i]=""
-            stage1_rcs[batch_i]=""
-            if [ -f "$file" ]; then
-                batch_dir="$(dirname "$file")"
-                [ "$dry_run" -eq 1 ] && batch_dir="${TMPDIR:-/tmp}"
-                if batch_tmp="$(mktemp "${batch_dir}/.pdfclean.XXXXXX")"; then
-                    stage1_paths[batch_i]="$batch_tmp"
-                    printf '%s\0%s\0' "$file" "$batch_tmp" >> "$batch_jobs"
-                else
-                    batch_ok=0
-                    break
-                fi
-            fi
-            batch_i=$((batch_i + 1))
-        done
-        if [ "$batch_ok" -eq 1 ]; then
-            opt_args=(--quality "$quality" --batch)
-            [ "$force" -eq 1 ] && opt_args+=(--force)
-            if "$py_bin" "$OPT_SCRIPT" "${opt_args[@]}" < "$batch_jobs" > "$batch_results"; then
-                :
-            fi
-            batch_i=0
-            result_i=0
-            while IFS= read -r rc_line || [ -n "$rc_line" ]; do
-                while [ "$batch_i" -lt "${#files[@]}" ] && [ -z "${stage1_paths[batch_i]}" ]; do
-                    batch_i=$((batch_i + 1))
-                done
-                if [ "$batch_i" -ge "${#files[@]}" ]; then
-                    break
-                fi
-                stage1_rcs[batch_i]="$rc_line"
-                batch_i=$((batch_i + 1))
-                result_i=$((result_i + 1))
-            done < "$batch_results"
-            expected=0
-            for file in "${files[@]}"; do
-                [[ "$file" == -* ]] && file="./$file"
-                [ -f "$file" ] && expected=$((expected + 1))
-            done
-            if [ "$result_i" -eq "$expected" ]; then
-                use_batch=1
-            fi
-        fi
-        if [ "$use_batch" -eq 0 ]; then
-            if [ "${#stage1_paths[@]}" -gt 0 ]; then
-                for p in "${stage1_paths[@]}"; do
-                    [ -n "$p" ] && rm -f "$p"
-                done
-            fi
-            stage1_paths=()
-            stage1_rcs=()
-        fi
-    fi
-    [ -n "$batch_jobs" ] && rm -f "$batch_jobs"
-    [ -n "$batch_results" ] && rm -f "$batch_results"
-    batch_jobs=""
-    batch_results=""
+if [ "$has_opt" -eq 1 ] && [ "${#files[@]}" -gt 1 ]; then
+    start_worker || true
 fi
 
-file_index=-1
 for file in "${files[@]}"; do
-    file_index=$((file_index + 1))
     # Normalize filenames starting with - so tools don't treat them as flags
     [[ "$file" == -* ]] && file="./$file"
 
@@ -332,40 +321,25 @@ for file in "${files[@]}"; do
     initial_size="$(file_size "$file")"
     dir="$(dirname "$file")"
     tmp_dir="$dir"
-    [ "$dry_run" -eq 1 ] && tmp_dir="${TMPDIR:-/tmp}"
+    [ "$dry_run" -eq 1 ] && tmp_dir="$base_tmp"
     best_file=""
     best_size="$initial_size"
     stage1_ok=0
 
     # Stage 1: Surgical image + structural optimizer (pikepdf + Pillow)
     if [ "$has_opt" -eq 1 ]; then
-        opt_rc=0
-        if [ "$use_batch" -eq 1 ]; then
-            tmp_opt="${stage1_paths[file_index]}"
-            stage1_paths[file_index]=""
-            opt_rc="${stage1_rcs[file_index]:-1}"
-            if [ -z "$tmp_opt" ]; then
-                echo "pdfclean: failed to create temp file for '$file'" >&2
-                exit_code=1
-                tmp_opt=""
-                continue
-            fi
-        else
-            if ! tmp_opt="$(mktemp "${tmp_dir}/.pdfclean.XXXXXX")"; then
-                echo "pdfclean: failed to create temp file for '$file'" >&2
-                exit_code=1
-                tmp_opt=""
-                continue
-            fi
-            opt_args=(--quality "$quality")
-            [ "$force" -eq 1 ] && opt_args+=(--force)
-
-            "$py_bin" "$OPT_SCRIPT" "${opt_args[@]}" "$file" "$tmp_opt" >/dev/null || opt_rc=$?
+        if ! tmp_opt="$(mktemp "${tmp_dir}/.pdfclean.XXXXXX")"; then
+            echo "pdfclean: failed to create temp file for '$file'" >&2
+            exit_code=1
+            tmp_opt=""
+            continue
         fi
+
+        opt_rc=0
+        run_optimizer "$file" "$tmp_opt" || opt_rc=$?
 
         if [ "$opt_rc" -eq 3 ]; then
             echo "pdfclean: '$file' is digitally signed, skipping (use --force to override)" >&2
-            exit_code=1
             rm -f "$tmp_opt"
             tmp_opt=""
             continue
@@ -391,7 +365,6 @@ for file in "${files[@]}"; do
     elif [ "$force" -eq 0 ] && LC_ALL=C grep -a -q '/ByteRange' "$file"; then
         # ISO 32000-1 requires /ByteRange to be uncompressed in signed PDFs.
         echo "pdfclean: '$file' is digitally signed, skipping (use --force to override)" >&2
-        exit_code=1
         continue
     fi
 
@@ -448,4 +421,5 @@ for file in "${files[@]}"; do
     tmp_cpdf=""
 done
 
+stop_worker
 exit "$exit_code"
