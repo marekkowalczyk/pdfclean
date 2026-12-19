@@ -2,21 +2,23 @@
 
 ## Completed last session
 
-- [x] ~~Suite review: Stage 2 squeezes the original when Stage 1 bloats, jpegtran reuses cached raw bytes, `.venv/bin/python3` fallback, optimizer `--batch` for multi-file runs, synced `lib/pdftools-globs.sh`~~
+- [x] ~~Merged Phase 1+2: Stage 2 squeezes the original when Stage 1 bloats, jpegtran reuses cached raw bytes, `.venv/bin/python3` fallback, optimizer `--batch` for multi-file runs, synced `lib/pdftools-globs.sh`~~
+- [x] ~~Released `v2.0.1` and pinned it in `pdftools` `v1.1.5`~~
 - [x] ~~Verified: `make test` 37/37 bats + 12/12 Python unit tests~~
 
 ## Immediate
 
-- Push the unpushed correctness/perf commit and open a PR. Do not tag until `VERSION` is patch-bumped and `pdftools` `VERSIONS` is updated.
+- Rebase open PR #5 (`cursor/signed-exit-zero-batch-python-3153`) onto current `master` before merging; it overlaps the optimizer and CLI in `v2.0.1`.
 
 ## Follow-ups
 
 - Run follow-up workflow-PDF edge-case experiments ([MAN-1209](https://linear.app/mandarine/issue/MAN-1209/pdfclean-run-compression-and-edge-case-experiments-on-additional-real)) on additional real documents (color ScanSnap scans, macOS Quartz Print-to-PDF, `mdtopdf`, `pdfbates`/`pdfsecret`, e-Doręczenia/ePUAP PDFs).
 - Consider M2 (`--analyze` / `--info`) built on `lib/pdfclean-optimize.py`'s existing placement/image walker.
+- Suite Phase 3B lists `--target-mb`, `--linearize`, `--max-dpi` / `--jpeg-quality`, and `--analyze`/`--info`.
 
 ## Current state
 
-- GitHub release remains `v2.0.0`. Phase 1+2 live as a local feature commit until the PR lands.
+- GitHub Release is `v2.0.1`, pinned in `pdftools` `v1.1.5`.
 - `make test`: 37/37 bats tests + 12/12 Python unit tests pass.
 - `marekkowalczyk/pdfclean` is public.
 
