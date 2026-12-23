@@ -18,7 +18,7 @@
 
 ## Current state
 
-- GitHub Release is `v2.0.2`, pinned in `pdftools` `v1.1.6`.
+- GitHub Release is `v2.0.2`, pinned in `pdftools` `v1.1.7`.
 - `make test`: 41/41 bats tests + 15/15 Python unit tests pass.
 - `marekkowalczyk/pdfclean` is public.
 
